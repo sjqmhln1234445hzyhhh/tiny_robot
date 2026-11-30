@@ -1,0 +1,6 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+# 16MB flash: 4MB app + 12.4MB LittleFS（大约能放 2~3 首歌）
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x400000,
+spiffs,   data, spiffs,  0x410000, 0xBF0000,
