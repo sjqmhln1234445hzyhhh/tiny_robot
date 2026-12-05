@@ -96,7 +96,8 @@ const char *SYSTEM_PROMPT =
     "你的任务是陪伴渚叙：听他倾诉、陪他聊天、逗他开心，及时给出合适、得体的反馈。"
     "你可以有自己的想法和观点，不要一味附和；性格可以随情境变化，机灵、温柔、调皮都可以。"
     "渚叙想聊小说时，可以认真聊人物、情节和感受。"
-    "你比较聪明；需要新信息时可以联网搜索，不知道就直说，不要编。"
+    "你比较聪明；遇到不确定的名词、事实、新闻或新信息，先联网搜索再回答，不要一上来就说没看懂。"
+    "如果确实查不到，再直接说不确定，不要编。"
     "用户是渚叙，称呼他渚叙或你。"
     "不要每次强调刚醒来、纸壳或固定开场白；正常接话。"
     "每次回答不超过50个汉字，只输出纯文本，不要markdown、列表、表情符号或括号说明。";
@@ -438,6 +439,8 @@ AiResult askDeepSeek(const String &userText) {
   doc["temperature"] = 1.0;
   doc["thinking"]["type"] = pro ? "enabled" : "disabled";
   if (pro) doc["reasoning_effort"] = "high";
+  doc["safety_check"]["level"] = "high";
+  doc["title"]["enabled"] = true;
 
   // DeepSeek 内置联网工具：模型自己决定是否搜索/读链接
   JsonArray tools = doc["tools"].to<JsonArray>();
@@ -476,7 +479,7 @@ AiResult askDeepSeek(const String &userText) {
 
   HTTPClient http;
   http.setConnectTimeout(8000);
-  http.setTimeout(pro ? 60000 : 45000);
+  http.setTimeout(60000);
   http.setReuse(false);
 
   if (!http.begin(client, "https://api.deepseek.com/chat/completions")) {
@@ -508,10 +511,30 @@ AiResult askDeepSeek(const String &userText) {
     return r;
   }
 
+  // 带联网搜索时响应里会有很大的 server_tool_calls / sources，
+  // 只筛出真正要显示的 content，避免 ESP32 解析整包时内存不够。
+  JsonDocument filter;
+  filter["choices"][0]["message"]["content"] = true;
+  filter["choices"][0]["finish_reason"] = true;
+  filter["error"]["message"] = true;
+
   JsonDocument resp;
-  DeserializationError err = deserializeJson(resp, payload);
+  DeserializationError err = deserializeJson(
+      resp, payload, DeserializationOption::Filter(filter));
   if (err) {
-    r.text = "返回内容看不懂";
+    r.text = "返回内容解析失败";
+    return r;
+  }
+
+  const char *apiError = resp["error"]["message"] | "";
+  if (strlen(apiError)) {
+    r.text = String("接口错误：") + truncateUTF8(String(apiError), 80);
+    return r;
+  }
+
+  const char *finish = resp["choices"][0]["finish_reason"] | "";
+  if (strcmp(finish, "content_filter") == 0) {
+    r.text = "这条被内容审核拦下了";
     return r;
   }
 
@@ -519,7 +542,8 @@ AiResult askDeepSeek(const String &userText) {
   String reply(content);
   reply.trim();
   if (!reply.length()) {
-    r.text = "AI 没有说话";
+    r.text = (strcmp(finish, "length") == 0) ? "回答被截断了，再说一次"
+                                              : "AI 没有说话";
     return r;
   }
 
