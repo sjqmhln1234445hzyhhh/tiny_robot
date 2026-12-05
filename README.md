@@ -189,9 +189,10 @@ POST https://api.deepseek.com/chat/completions
 
 联网搜索：
 
-- 代码会带上 DeepSeek 内置的 `deepseek_web_search` 和 `deepseek_read_url` 工具
+- `deepseek-flash` 支持 DeepSeek 内置的 `deepseek_web_search` 和 `deepseek_read_url` 工具
+- `deepseek-v4-pro` 目前不支持这两个联网工具；选 Pro 时只做普通聊天，不会搜索
 - 模型自己决定是否需要搜索或读链接
-- 搜索可能需要更久；如果 Pro 太慢，先切回 Flash
+- 搜索可能需要更久；要联网搜索请先用 Flash
 
 人设和记忆：
 
