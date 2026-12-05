@@ -74,6 +74,15 @@ bool overrideActive = false;
 bool thinking = false;
 String replyText;
 
+// 回复文字滚动显示
+constexpr int REPLY_VISIBLE_LINES = 4;
+constexpr uint32_t REPLY_INITIAL_HOLD_MS = 2000;
+constexpr uint32_t REPLY_SCROLL_MS = 1500;
+constexpr uint32_t REPLY_END_HOLD_MS = 4500;
+constexpr uint32_t REPLY_MIN_MS = 15000;
+std::vector<String> replyLines;
+uint32_t replyStartedAt = 0;
+
 uint32_t lastRender = 0;
 uint32_t nextBlinkAt = 0;
 uint32_t blinkUntil = 0;
@@ -212,21 +221,29 @@ std::vector<String> wrapText(const String &text, int maxW, int maxLines) {
   return lines;
 }
 
-void drawWrappedText(const String &text, int maxW, int maxLines) {
-  if (!text.length()) {
-    display.setFont(u8g2_font_wqy12_t_gb2312);
+void drawFaceReply() {
+  display.setFont(u8g2_font_wqy12_t_gb2312);
+  int total = (int)replyLines.size();
+  if (!total) {
     drawCenter(36, "...");
     return;
   }
 
-  display.setFont(u8g2_font_wqy12_t_gb2312);
-  std::vector<String> lines = wrapText(text, maxW, maxLines);
-  int n = (int)lines.size();
-  if (!n) return;
+  int maxOffset = total > REPLY_VISIBLE_LINES ? total - REPLY_VISIBLE_LINES : 0;
+  uint32_t elapsed = millis() - replyStartedAt;
+  int offset = 0;
+  if (elapsed > REPLY_INITIAL_HOLD_MS) {
+    offset = (int)((elapsed - REPLY_INITIAL_HOLD_MS) / REPLY_SCROLL_MS);
+    if (offset > maxOffset) offset = maxOffset;
+  }
 
-  int y0 = 16 + (maxLines - n) * 7;
-  for (int i = 0; i < n; i++) {
-    display.drawUTF8(6, y0 + i * 14, lines[i].c_str());
+  int top = total <= REPLY_VISIBLE_LINES
+                ? 16 + (REPLY_VISIBLE_LINES - total) * 7
+                : 16;
+  for (int i = 0; i < REPLY_VISIBLE_LINES; i++) {
+    int idx = offset + i;
+    if (idx >= total) break;
+    display.drawUTF8(6, top + i * 14, replyLines[idx].c_str());
   }
 }
 
@@ -329,7 +346,7 @@ void renderFace(bool force = false) {
       drawFaceWink();
       break;
     case FACE_REPLY:
-      drawWrappedText(replyText, 116, 4);
+      drawFaceReply();
       break;
     case FACE_IDLE:
     default:
@@ -344,6 +361,23 @@ void setFace(FaceMode f, uint32_t ms) {
   faceOverride = f;
   faceUntil = millis() + ms;
   overrideActive = true;
+}
+
+void showReply(const String &text) {
+  replyText = text;
+  display.setFont(u8g2_font_wqy12_t_gb2312);
+  replyLines = wrapText(text, 116, 1000);
+  if (replyLines.empty()) replyLines.push_back("...");
+
+  int steps = (int)replyLines.size() - REPLY_VISIBLE_LINES;
+  if (steps < 0) steps = 0;
+  uint32_t duration = REPLY_INITIAL_HOLD_MS +
+                      (uint32_t)steps * REPLY_SCROLL_MS +
+                      REPLY_END_HOLD_MS;
+  if (duration < REPLY_MIN_MS) duration = REPLY_MIN_MS;
+
+  replyStartedAt = millis();
+  setFace(FACE_REPLY, duration);
 }
 
 bool touchPressed() {
@@ -867,11 +901,9 @@ void handleChat() {
   thinking = false;
   if (r.ok) {
     rememberTurn(text, r.text);
-    replyText = r.text;
-    setFace(FACE_REPLY, 15000);
+    showReply(r.text);
   } else {
-    replyText = String("呜…") + r.text;
-    setFace(FACE_REPLY, 9000);
+    showReply(String("呜…") + r.text);
   }
   renderFace(true);
 
