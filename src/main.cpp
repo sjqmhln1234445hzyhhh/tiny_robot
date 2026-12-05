@@ -437,17 +437,20 @@ AiResult askDeepSeek(const String &userText) {
   doc["model"] = modelName;
   doc["max_tokens"] = pro ? 1024 : 200;
   doc["temperature"] = 1.0;
+  doc["stream"] = false;
   doc["thinking"]["type"] = pro ? "enabled" : "disabled";
   if (pro) doc["reasoning_effort"] = "high";
-  doc["safety_check"]["level"] = "high";
-  doc["title"]["enabled"] = true;
 
-  // DeepSeek 内置联网工具：模型自己决定是否搜索/读链接
-  JsonArray tools = doc["tools"].to<JsonArray>();
-  JsonObject webTool = tools.add<JsonObject>();
-  webTool["type"] = "deepseek_web_search";
-  JsonObject urlTool = tools.add<JsonObject>();
-  urlTool["type"] = "deepseek_read_url";
+  // DeepSeek 的联网工具目前只支持 deepseek-flash；Pro 不声明，避免 400。
+  if (!pro) {
+    doc["safety_check"]["level"] = "high";
+    doc["title"]["enabled"] = true;
+    JsonArray tools = doc["tools"].to<JsonArray>();
+    JsonObject webTool = tools.add<JsonObject>();
+    webTool["type"] = "deepseek_web_search";
+    JsonObject urlTool = tools.add<JsonObject>();
+    urlTool["type"] = "deepseek_read_url";
+  }
 
   JsonArray msgs = doc["messages"].to<JsonArray>();
 
@@ -489,6 +492,7 @@ AiResult askDeepSeek(const String &userText) {
 
   http.addHeader("Content-Type", "application/json");
   http.addHeader("Authorization", String("Bearer ") + apiKey);
+  http.addHeader("Accept-Encoding", "identity", true);
 
   int code = http.POST(body);
   String payload = http.getString();
@@ -513,6 +517,14 @@ AiResult askDeepSeek(const String &userText) {
 
   // 带联网搜索时响应里会有很大的 server_tool_calls / sources，
   // 只筛出真正要显示的 content，避免 ESP32 解析整包时内存不够。
+  // 非流式请求在搜索时可能带前导换行；从第一个 '{' 开始解析。
+  int firstBrace = payload.indexOf('{');
+  if (firstBrace > 0) payload.remove(0, firstBrace);
+  if (!payload.length()) {
+    r.text = "联网返回为空";
+    return r;
+  }
+
   JsonDocument filter;
   filter["choices"][0]["message"]["content"] = true;
   filter["choices"][0]["finish_reason"] = true;
@@ -520,9 +532,11 @@ AiResult askDeepSeek(const String &userText) {
 
   JsonDocument resp;
   DeserializationError err = deserializeJson(
-      resp, payload, DeserializationOption::Filter(filter));
+      resp, payload,
+      DeserializationOption::Filter(filter),
+      DeserializationOption::NestingLimit(24));
   if (err) {
-    r.text = "返回内容解析失败";
+    r.text = String("联网解析失败:") + err.c_str();
     return r;
   }
 
