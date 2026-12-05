@@ -419,6 +419,97 @@ struct AiResult {
   String text;
 };
 
+// HTTPClient 在 chunked 响应上 getString() 可能拿到空串；
+// 这里直接按 chunk 解码，交给 ArduinoJson 流式筛选，避免整包占内存。
+class ChunkedStream : public Stream {
+ public:
+  explicit ChunkedStream(WiFiClient &c) : client(c) {}
+
+  int available() override {
+    return (peeked >= 0 || remaining > 0) ? 1 : client.available();
+  }
+
+  int read() override {
+    if (peeked >= 0) {
+      int b = peeked;
+      peeked = -1;
+      return b;
+    }
+    if (done) return -1;
+    if (remaining == 0 && !readChunkHeader()) return -1;
+
+    if (!waitData()) {
+      done = true;
+      return -1;
+    }
+    int b = client.read();
+    if (b < 0) {
+      done = true;
+      return -1;
+    }
+    remaining--;
+    if (remaining == 0) consumeChunkCrlf();
+    return b;
+  }
+
+  int peek() override {
+    if (peeked < 0) peeked = read();
+    return peeked;
+  }
+
+  size_t write(uint8_t) override { return 0; }
+
+ private:
+  WiFiClient &client;
+  size_t remaining = 0;
+  bool done = false;
+  int peeked = -1;
+
+  bool waitData() {
+    uint32_t start = millis();
+    while (!client.available()) {
+      if (!client.connected()) return false;
+      if ((uint32_t)(millis() - start) > 60000UL) return false;
+      delay(1);
+    }
+    return true;
+  }
+
+  void consumeChunkCrlf() {
+    // 一个 chunk 的数据后面跟着 CRLF
+    uint32_t start = millis();
+    while (client.connected() || client.available()) {
+      if (client.available()) {
+        int c = client.read();
+        if (c == '\n') return;
+      } else {
+        if ((uint32_t)(millis() - start) > 2000UL) return;
+        delay(1);
+      }
+    }
+  }
+
+  bool readChunkHeader() {
+    while (true) {
+      if (!waitData()) {
+        done = true;
+        return false;
+      }
+      String line = client.readStringUntil('\n');
+      line.trim();
+      if (!line.length()) continue;
+      char *end = nullptr;
+      long n = strtol(line.c_str(), &end, 16);
+      if (n <= 0) {
+        done = true;
+        return false;
+      }
+      remaining = (size_t)n;
+      return true;
+    }
+  }
+};
+
 AiResult askDeepSeek(const String &userText) {
   AiResult r;
   r.ok = false;
@@ -493,17 +584,20 @@ AiResult askDeepSeek(const String &userText) {
   http.addHeader("Content-Type", "application/json");
   http.addHeader("Authorization", String("Bearer ") + apiKey);
   http.addHeader("Accept-Encoding", "identity", true);
+  const char *responseHeaders[] = {"Transfer-Encoding", "Content-Encoding"};
+  http.collectHeaders(responseHeaders, 2);
 
   int code = http.POST(body);
-  String payload = http.getString();
-  http.end();
 
   if (code <= 0) {
+    http.end();
     r.text = "网络请求失败";
     return r;
   }
 
   if (code != 200) {
+    String payload = http.getString();
+    http.end();
     JsonDocument errDoc;
     const char *msg = "";
     if (!deserializeJson(errDoc, payload)) msg = errDoc["error"]["message"] | "";
@@ -515,13 +609,12 @@ AiResult askDeepSeek(const String &userText) {
     return r;
   }
 
-  // 带联网搜索时响应里会有很大的 server_tool_calls / sources，
-  // 只筛出真正要显示的 content，避免 ESP32 解析整包时内存不够。
-  // 非流式请求在搜索时可能带前导换行；从第一个 '{' 开始解析。
-  int firstBrace = payload.indexOf('{');
-  if (firstBrace > 0) payload.remove(0, firstBrace);
-  if (!payload.length()) {
-    r.text = "联网返回为空";
+  String transferEncoding = http.header("Transfer-Encoding");
+  String contentEncoding = http.header("Content-Encoding");
+  int responseSize = http.getSize();
+  if (contentEncoding.equalsIgnoreCase("gzip")) {
+    http.end();
+    r.text = "接口返回压缩内容";
     return r;
   }
 
@@ -531,10 +624,21 @@ AiResult askDeepSeek(const String &userText) {
   filter["error"]["message"] = true;
 
   JsonDocument resp;
-  DeserializationError err = deserializeJson(
-      resp, payload,
-      DeserializationOption::Filter(filter),
-      DeserializationOption::NestingLimit(24));
+  DeserializationError err;
+  bool chunked = transferEncoding.equalsIgnoreCase("chunked") ||
+                 (transferEncoding.length() == 0 && responseSize < 0);
+  if (chunked) {
+    ChunkedStream bodyStream(http.getStream());
+    err = deserializeJson(resp, bodyStream,
+                          DeserializationOption::Filter(filter),
+                          DeserializationOption::NestingLimit(24));
+  } else {
+    err = deserializeJson(resp, http.getStream(),
+                          DeserializationOption::Filter(filter),
+                          DeserializationOption::NestingLimit(24));
+  }
+  http.end();
+
   if (err) {
     r.text = String("联网解析失败:") + err.c_str();
     return r;
