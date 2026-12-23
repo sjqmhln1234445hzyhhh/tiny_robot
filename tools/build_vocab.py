@@ -3,11 +3,11 @@
 
 Wordbooks
 ---------
-full : 考研英语大纲词汇·完整（5532 条，按 A–Z 排序）
+full : 考研英语大纲词汇·乱序（5532 条，固定种子随机打乱）
        词表、英式音标、真题例句来自 exam-data/NETEMVocabulary（CC BY-NC-SA 4.0）。
-core : 考研英语真题核心·精简（3051 条，按 A–Z 排序）
+core : 考研英语真题核心·乱序（3051 条，固定种子随机打乱）
        词条集合取自 NETEMVocabulary 的 data/core/netem_core_reranked.json，
-       顺序重新按 A–Z 排列，方便按序号/单词查找。
+       同样用固定种子随机打乱，方便按序号/单词查找。
 释义 : 使用 YanWords 内置的考研释义（MIT 项目）并按中文标点整理；每条比原始
        NETEM 简短释义更完整，覆盖全部 5532 词。
 
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import re
 import struct
 import urllib.request
@@ -32,8 +33,12 @@ DEFAULT_FULL = "https://cdn.jsdelivr.net/gh/exam-data/NETEMVocabulary@master/net
 DEFAULT_CORE = "https://cdn.jsdelivr.net/gh/exam-data/NETEMVocabulary@master/data/core/netem_core_reranked.json"
 DEFAULT_YANWORDS = "https://cdn.jsdelivr.net/gh/IKTNF/YanWords@main/www/js/wordlist.js"
 
-FULL_NAME = "考研英语大纲词汇·完整"
-CORE_NAME = "考研英语真题核心·精简"
+FULL_NAME = "考研英语大纲词汇·乱序"
+CORE_NAME = "考研英语真题核心·乱序"
+
+# Fixed seeds make the shuffled wordbooks reproducible on every build/machine.
+FULL_SHUFFLE_SEED = 20280501
+CORE_SHUFFLE_SEED = 20280502
 
 POS_RE = re.compile(
     r"^(n|v|vt|vi|adj|adv|prep|conj|pron|art|num|aux|int|abbr|modal|det|pl|phr|a|ad)\.",
@@ -203,6 +208,10 @@ def main() -> None:
 
     full_entries, core_entries = build_entries(full_words, exact_defs, lower_defs, core_words)
 
+    # Randomize both books deterministically; output order is no longer alphabetical.
+    random.Random(FULL_SHUFFLE_SEED).shuffle(full_entries)
+    random.Random(CORE_SHUFFLE_SEED).shuffle(core_entries)
+
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     tsv_path = out_dir / "kaoyan.tsv"
@@ -259,6 +268,8 @@ def main() -> None:
         ],
         "source": "exam-data/NETEMVocabulary + IKTNF/YanWords",
         "license": "CC BY-NC-SA 4.0 / MIT (see README)",
+        "order": "shuffled",
+        "seeds": {"full": FULL_SHUFFLE_SEED, "core": CORE_SHUFFLE_SEED},
     }
     with meta_path.open("w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(meta, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -271,8 +282,10 @@ def main() -> None:
 
     total = sum(p.stat().st_size for p in out_dir.iterdir() if p.is_file())
     def_lens = [len(e["meaning"]) for e in full_entries]
-    print(f"full list: {len(full_entries)} words ({full_entries[0]['word']} ... {full_entries[-1]['word']})")
-    print(f"core list: {len(core_entries)} words ({core_entries[0]['word']} ... {core_entries[-1]['word']})")
+    print(f"full list: {len(full_entries)} words, shuffled (seed {FULL_SHUFFLE_SEED}): "
+          f"{full_entries[0]['word']} ... {full_entries[-1]['word']}")
+    print(f"core list: {len(core_entries)} words, shuffled (seed {CORE_SHUFFLE_SEED}): "
+          f"{core_entries[0]['word']} ... {core_entries[-1]['word']}")
     print(f"meaning chars: avg={sum(def_lens)/len(def_lens):.1f} max={max(def_lens)}")
     for p in sorted(out_dir.iterdir()):
         if p.is_file():

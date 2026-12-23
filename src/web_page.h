@@ -212,7 +212,7 @@ label select:focus{border-color:#111111}
           <span class="tool-suffix" id="startMax">/ 3051 个</span>
         </div>
         <button class="wordlist-item locked" id="startBtn" type="button">
-          <span class="wl-name" id="listName">考研英语真题核心·精简（3051词）</span>
+          <span class="wl-name" id="listName">考研英语真题核心·乱序（3051词）</span>
           <span class="wl-sub" id="listCount">等待进入背单词模式</span>
         </button>
         <div class="tool-row">
@@ -226,7 +226,7 @@ label select:focus{border-color:#111111}
       <div id="studyActive" hidden>
         <div class="study-meta">
           <span id="studyProgress">第 1 / 3051 个</span>
-          <span id="studyBookName">考研英语真题核心·精简</span>
+          <span id="studyBookName">考研英语真题核心·乱序</span>
         </div>
         <div id="exampleBox" class="example-box">
           <div class="example-label">例句</div>
