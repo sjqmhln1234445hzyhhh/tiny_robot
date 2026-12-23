@@ -1,4 +1,5 @@
 # Keep generated LittleFS vocabulary files byte-exact on every platform.
-data/vocab/core.tsv -text
-data/vocab/core.idx binary
+data/vocab/kaoyan.tsv -text
+data/vocab/*.idx binary
+data/vocab/*.words -text
 data/vocab/meta.json text eol=lf

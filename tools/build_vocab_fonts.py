@@ -2,8 +2,8 @@
 """Generate src/vocab_fonts.h (custom U8g2 pixel fonts for the study screen).
 
 Pipeline:
-  1. Rasterize DejaVu Sans Bold 14px (ASCII words) and DejaVu Sans 11px
-     (ASCII + IPA) from TTF into BDF bitmaps using Pillow.
+  1. Rasterize DejaVu Sans Bold 14px + 13px fallback (ASCII words) and
+     DejaVu Sans 11px (ASCII + IPA) from TTF into BDF bitmaps using Pillow.
   2. Convert each BDF with U8g2's bdfconv tool (not included in this repo).
   3. Concatenate the generated arrays into src/vocab_fonts.h.
 
@@ -127,7 +127,7 @@ def run_bdfconv(bdfconv: Path, bdf: Path, name: str, out: Path,
     start = text.find("const uint8_t ")
     if start < 0:
         raise RuntimeError(f"unexpected bdfconv output for {name}")
-    return text[start:].strip()
+    return "\n".join(line.rstrip() for line in text[start:].strip().splitlines())
 
 
 def main() -> None:
@@ -142,18 +142,22 @@ def main() -> None:
     ipa_extra = used_ipa_chars(Path(args.vocab))
     with tempfile.TemporaryDirectory(prefix="xiaomian_fonts_") as tmp:
         tmp_dir = Path(tmp)
-        word_bdf = tmp_dir / "word14.bdf"
+        word14_bdf = tmp_dir / "word14.bdf"
+        word13_bdf = tmp_dir / "word13.bdf"
         ipa_bdf = tmp_dir / "ipa11.bdf"
         ipa_chars = tmp_dir / "ipa_chars.txt"
-        word_c = tmp_dir / "word14.c"
+        word14_c = tmp_dir / "word14.c"
+        word13_c = tmp_dir / "word13.c"
         ipa_c = tmp_dir / "ipa11.c"
 
-        make_bdf(Path(args.word_ttf), 14, ASCII, word_bdf, "XiaoMianWord14", threshold=96)
+        make_bdf(Path(args.word_ttf), 14, ASCII, word14_bdf, "XiaoMianWord14", threshold=96)
+        make_bdf(Path(args.word_ttf), 13, ASCII, word13_bdf, "XiaoMianWord13", threshold=96)
         make_bdf(Path(args.ipa_ttf), 11, ASCII + list(ipa_extra), ipa_bdf,
                  "XiaoMianIpa11", threshold=48)
         ipa_chars.write_text(ipa_extra, encoding="utf-8")
 
-        word_font = run_bdfconv(Path(args.bdfconv), word_bdf, "vocab_font_word14", word_c)
+        word14_font = run_bdfconv(Path(args.bdfconv), word14_bdf, "vocab_font_word14", word14_c)
+        word13_font = run_bdfconv(Path(args.bdfconv), word13_bdf, "vocab_font_word13", word13_c)
         ipa_font = run_bdfconv(Path(args.bdfconv), ipa_bdf, "vocab_font_ipa11", ipa_c,
                                unicode_file=ipa_chars)
 
@@ -161,9 +165,9 @@ def main() -> None:
         "#pragma once\n"
         "// Subset pixel fonts generated for 小眠's vocabulary study screen.\n"
         "// Source glyphs: DejaVu Sans (Bitstream Vera / DejaVu license, free to use).\n"
-        "// Word: DejaVuSans-Bold 14px ASCII; IPA: DejaVuSans 11px ASCII + IPA/IPA Extensions.\n"
+        "// Word: DejaVuSans-Bold 14px/13px ASCII; IPA: DejaVuSans 11px ASCII + IPA/IPA Extensions.\n"
         "// Generated with tools/build_vocab_fonts.py + U8g2 bdfconv; see README.md.\n\n"
-        + word_font + "\n\n" + ipa_font + "\n"
+        + word14_font + "\n\n" + word13_font + "\n\n" + ipa_font + "\n"
     )
     Path(args.out).write_text(header, encoding="utf-8")
     print(f"IPA extra chars ({len(ipa_extra)}): {ipa_extra}")

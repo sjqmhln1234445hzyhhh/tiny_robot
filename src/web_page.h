@@ -100,9 +100,9 @@ label select:focus{border-color:#111111}
 .wordlist-item{
   width:100%;display:flex;flex-direction:column;align-items:flex-start;gap:7px;
   border:1px solid #111111;border-radius:0;background:#fff;color:#111111;
-  padding:16px 15px;margin:4px 0 0;font-family:inherit;text-align:left
+  padding:16px 15px;margin:0;font-family:inherit;text-align:left
 }
-.wordlist-item .wl-name{font-size:17px;font-weight:600;line-height:1.45;letter-spacing:.02em}
+.wordlist-item .wl-name{font-size:16px;font-weight:600;line-height:1.45;letter-spacing:.01em}
 .wordlist-item .wl-sub{font-size:12px;color:var(--dim);line-height:1.4}
 .wordlist-item:active{background:#111111;color:#fff}
 .wordlist-item:active .wl-sub{color:#dddddd}
@@ -110,13 +110,46 @@ label select:focus{border-color:#111111}
 .wordlist-item.locked .wl-name{color:#777777;font-weight:500}
 .wordlist-item.locked:active{background:#fff;color:#777777}
 .wordlist-item.locked:active .wl-sub{color:var(--dim)}
+.pick-row{display:flex;align-items:center;gap:10px;margin:0 0 12px}
+.pick-row label{display:flex;align-items:center;gap:10px;width:100%;margin:0;font-size:12.5px;color:#555555;white-space:nowrap}
+.pick-row select{
+  flex:1;min-width:0;margin-top:0;padding:10px 10px;font-size:14px;
+  border:1px solid var(--line);border-radius:0;background:#fff;color:#111111;outline:none;font-family:inherit
+}
+.pick-row select:focus{border-color:#111111}
+.plain-input{
+  border:1px solid var(--line);border-radius:0;background:#fff;color:#111111;
+  padding:10px 11px;font-size:15px;outline:none;font-family:inherit;min-width:0
+}
+.plain-input:focus{border-color:#111111}
+.num-input{width:78px;flex:none;text-align:center;padding:9px 6px}
+.num-row{display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:12.5px;color:#555555;flex-wrap:wrap}
+.tool-row{display:flex;align-items:center;gap:8px;margin:10px 0 0}
+.tool-row .plain-input{flex:1;width:auto}
+.tool-row .num-input{flex:none;width:78px}
+.tool-prefix,.tool-suffix{font-size:12.5px;color:#555555;white-space:nowrap}
+.tool-btn{
+  border:1px solid var(--line);border-radius:0;background:#fff;color:#111111;
+  padding:10px 12px;font-size:13px;font-family:inherit;white-space:nowrap
+}
+.tool-btn:active{background:#111111;color:#fff;border-color:#111111}
+.tool-btn:disabled{opacity:.35}
+.search-results{display:flex;flex-direction:column;margin-top:10px;border-top:1px solid var(--line)}
+.search-item{
+  display:flex;justify-content:space-between;align-items:baseline;gap:10px;
+  border:0;border-bottom:1px solid var(--line);background:#fff;color:#111111;
+  padding:11px 2px;font-family:inherit;font-size:14px;text-align:left
+}
+.search-item:active{background:#fafafa}
+.search-item .si-word{font-weight:600;overflow-wrap:anywhere}
+.search-item .si-num{font-size:11.5px;color:var(--dim);white-space:nowrap}
+.search-empty{font-size:12px;color:var(--dim);margin:10px 0 0}
 .study-meta{
   display:flex;justify-content:space-between;align-items:baseline;gap:12px;
   padding:2px 0 12px;border-bottom:1px solid var(--line);margin-bottom:16px;
   font-size:12.5px;color:#555555
 }
-.study-meta span:last-child{font-size:11.5px;color:var(--dim);white-space:nowrap}
-.study-guide{font-size:14.5px;line-height:1.75;color:#333333;margin:0 0 18px}
+.study-meta span:last-child{font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .example-box{border-top:1px solid var(--line);padding-top:14px;margin:0 0 20px}
 .example-label{font-size:11.5px;color:var(--dim);letter-spacing:.12em;line-height:1;margin-bottom:9px}
 .example-en{font-size:16px;line-height:1.7;color:#111111;margin:0 0 9px;overflow-wrap:anywhere}
@@ -130,7 +163,12 @@ label select:focus{border-color:#111111}
 .study-btn.solid{background:#111111;color:#fff}
 .study-btn:active{opacity:.75}
 .study-btn:disabled{opacity:.35}
-.study-note{font-size:11.5px;color:var(--dim);line-height:1.8;margin:15px 0 0}
+.study-tools{margin-top:22px;padding-top:14px;border-top:1px solid var(--line)}
+.link-btn{
+  border:0;background:transparent;color:var(--dim);padding:6px 0 0;
+  font-family:inherit;font-size:12px;text-decoration:underline;text-underline-offset:3px
+}
+.link-btn:disabled{opacity:.35}
 #toast{
   position:fixed;left:50%;bottom:140px;transform:translateX(-50%) translateY(10px);z-index:40;
   background:#fff;border:1px solid #111111;color:#111111;padding:9px 14px;border-radius:0;
@@ -163,20 +201,34 @@ label select:focus{border-color:#111111}
 
     <section id="tab-study" class="tab">
       <div id="studyWait">
+        <div class="pick-row">
+          <label>词书
+            <select id="listSelect" aria-label="选择词书"></select>
+          </label>
+        </div>
+        <div class="num-row">
+          <span class="tool-prefix">从第</span>
+          <input id="startNum" class="plain-input num-input" type="number" min="1" step="1" inputmode="numeric" value="1" aria-label="起始词序号">
+          <span class="tool-suffix" id="startMax">/ 3051 个</span>
+        </div>
         <button class="wordlist-item locked" id="startBtn" type="button">
-          <span class="wl-name" id="listName">考研核心高频词（1500词）</span>
+          <span class="wl-name" id="listName">考研英语真题核心·精简（3051词）</span>
           <span class="wl-sub" id="listCount">等待进入背单词模式</span>
         </button>
+        <div class="tool-row">
+          <input id="waitSearchInput" class="plain-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="查找单词，如 abandon">
+          <button class="tool-btn" id="waitSearchBtn" type="button">查找</button>
+        </div>
+        <div id="waitSearchResults" class="search-results" hidden></div>
         <p class="hint" id="studyWaitHint">正在读取小眠的状态…</p>
       </div>
 
       <div id="studyActive" hidden>
         <div class="study-meta">
-          <span id="studyProgress">第 1 / 1500 个</span>
-          <span id="studyStage">等待短按显示释义</span>
+          <span id="studyProgress">第 1 / 3051 个</span>
+          <span id="studyBookName">考研英语真题核心·精简</span>
         </div>
-        <p class="study-guide" id="studyGuide">看小眠屏幕上的单词，短按一次小眠显示释义。</p>
-        <div id="exampleBox" class="example-box" hidden>
+        <div id="exampleBox" class="example-box">
           <div class="example-label">例句</div>
           <p class="example-en" id="exampleEn"></p>
           <p class="example-zh" id="exampleZh"></p>
@@ -185,7 +237,20 @@ label select:focus{border-color:#111111}
           <button class="study-btn" id="speakBtn" type="button">发音</button>
           <button class="study-btn solid" id="nextBtn" type="button">下一个</button>
         </div>
-        <p class="study-note">看小眠屏幕学习。短按小眠显示中文释义；双击小眠或点「下一个」换词；长按小眠约 1.2 秒退出。</p>
+        <div class="study-tools">
+          <div class="tool-row">
+            <span class="tool-prefix">跳到第</span>
+            <input id="jumpNum" class="plain-input num-input" type="number" min="1" step="1" inputmode="numeric" aria-label="跳转到的词序号">
+            <span class="tool-suffix" id="jumpMax">/ 3051 个</span>
+            <button class="tool-btn" id="jumpBtn" type="button">跳转</button>
+          </div>
+          <div class="tool-row">
+            <input id="activeSearchInput" class="plain-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="查找单词，如 abandon">
+            <button class="tool-btn" id="activeSearchBtn" type="button">查找</button>
+          </div>
+          <div id="activeSearchResults" class="search-results" hidden></div>
+          <button class="link-btn" id="backToLists" type="button">换词书</button>
+        </div>
       </div>
     </section>
 
@@ -221,7 +286,15 @@ label select:focus{border-color:#111111}
 const $ = s => document.querySelector(s);
 const input = $('#chatInput'), sendBtn = $('#sendBtn'), chatLog = $('#chatLog');
 const state = { busy:false };
-const study = { data:null, uiKey:'', busy:false, fetching:false };
+const study = {
+  data:null,
+  uiKey:'',
+  listsKey:'',
+  activeIdxKey:'',
+  busy:false,
+  fetching:false,
+  selectedListId:null
+};
 
 function addUserMsg(text){
   const el = document.createElement('div');
@@ -319,68 +392,134 @@ async function poll(){
 
 /* ---------- 学习模式（背单词） ---------- */
 
-function updateStudyActions(){
-  const active = !!(study.data && study.data.studyMode && study.data.active);
-  const disabled = study.busy;
-  $('#speakBtn').disabled = disabled || !active || !study.data.word;
-  $('#nextBtn').disabled = disabled || !active;
+function studyLists(){
+  return (study.data && Array.isArray(study.data.lists)) ? study.data.lists : [];
 }
 
-function renderStudyBody(s){
-  const active = !!(s.studyMode && s.active);
-  $('#studyWait').hidden = active;
-  $('#studyActive').hidden = !active;
-  const count = Number(s.count) || 0;
+function selectedList(){
+  const lists = studyLists();
+  return lists.find(x => x.id === study.selectedListId) || lists[0] || null;
+}
 
-  if(active){
-    $('#studyProgress').textContent = '第 ' + (Number(s.number) || 0) + ' / ' + count + ' 个';
-    $('#studyStage').textContent = s.revealed ? '已显示释义' : '等待短按显示释义';
-    $('#studyGuide').textContent = s.revealed
-      ? '小眠正在显示中文释义。双击小眠或点「下一个」继续。'
-      : '看小眠屏幕上的单词，短按一次小眠显示释义。';
-    $('#exampleBox').hidden = !s.revealed;
-    if(s.revealed){
-      $('#exampleEn').textContent = s.example || '';
-      $('#exampleZh').textContent = s.exampleZh || '';
-    }else{
-      $('#exampleEn').textContent = '';
-      $('#exampleZh').textContent = '';
-    }
-    return;
+function findList(id){
+  return studyLists().find(x => x.id === id) || null;
+}
+
+function syncListSelect(s){
+  const lists = Array.isArray(s.lists) ? s.lists : [];
+  const listsKey = JSON.stringify(lists.map(x => [x.id, x.name, x.count]));
+  if(listsKey !== study.listsKey){
+    study.listsKey = listsKey;
+    const sel = $('#listSelect');
+    sel.innerHTML = '';
+    lists.forEach(l => {
+      const opt = document.createElement('option');
+      opt.value = l.id;
+      opt.textContent = l.name + '（' + l.count + '词）';
+      sel.appendChild(opt);
+    });
   }
+  const ids = lists.map(x => x.id);
+  if(s.active && s.listId && ids.includes(s.listId)) study.selectedListId = s.listId;
+  if(!study.selectedListId || !ids.includes(study.selectedListId)){
+    study.selectedListId = (s.listId && ids.includes(s.listId)) ? s.listId : (ids[0] || null);
+  }
+  const sel = $('#listSelect');
+  if(sel.value !== (study.selectedListId || '')) sel.value = study.selectedListId || '';
+}
 
+function updateWaitCard(){
+  const s = study.data;
+  if(!s) return;
+  const list = selectedList();
+  const count = list ? Number(list.count) || 0 : 0;
   const inMode = !!s.studyMode;
-  const ready = !!s.ready;
-  const baseName = s.listName || '考研核心高频词';
-  $('#listName').textContent = baseName + (count ? ('（' + count + '词）') : '');
+  const ready = !!s.ready && !!list;
+
+  $('#startMax').textContent = '/ ' + count + ' 个';
+  const startNum = $('#startNum');
+  startNum.max = String(count || 1);
+  let n = parseInt(startNum.value, 10);
+  if(!Number.isFinite(n) || n < 1) n = 1;
+  if(count > 0 && n > count) n = count;
+  startNum.value = String(n);
+
+  $('#listName').textContent = list ? (list.name + '（' + list.count + '词）') : '暂无可用词书';
   let sub = '等待进入背单词模式';
   if(!ready) sub = '词库未上传';
   else if(!inMode) sub = '等待进入背单词模式';
   else if(s.completed) sub = '再背一轮';
   else sub = '点击开始';
   $('#listCount').textContent = sub;
-  $('#startBtn').classList.toggle('locked', !inMode || !ready || !count);
+  $('#startBtn').classList.toggle('locked', !inMode || !ready);
+
   const hint = $('#studyWaitHint');
   if(!ready){
     hint.textContent = '词库还没有上传。请先用 PlatformIO 烧录 LittleFS 数据后再试。';
   }else if(!inMode){
     hint.textContent = '先在机器人上长按触摸约 1.2 秒，屏幕出现「开始背单词啦~」后，再点上面的词表开始。';
   }else if(s.completed){
-    hint.textContent = '这一轮背完啦~ 点击词表可以再背一轮，或再次长按小眠退出。';
+    hint.textContent = '这一轮背完啦~ 点词表可以再背一轮。';
   }else{
     hint.textContent = '小眠已经进入背单词模式，点一下上面的词表开始。';
   }
 }
 
+function clearSearchResults(selector){
+  const box = $(selector);
+  if(!box) return;
+  box.innerHTML = '';
+  box.hidden = true;
+}
+
+function renderStudyBody(s){
+  const active = !!(s.studyMode && s.active);
+  $('#studyWait').hidden = active;
+  $('#studyActive').hidden = !active;
+  if(active){
+    const list = findList(s.listId) || selectedList();
+    const count = Number(s.count) || (list ? Number(list.count) || 0 : 0);
+    $('#studyProgress').textContent = '第 ' + (Number(s.number) || 0) + ' / ' + count + ' 个';
+    $('#studyBookName').textContent = s.listName || (list ? list.name : '');
+    $('#jumpMax').textContent = '/ ' + count + ' 个';
+    $('#jumpNum').max = String(count || 1);
+    $('#exampleEn').textContent = s.example || '';
+    $('#exampleZh').textContent = s.exampleZh || '';
+    return;
+  }
+  updateWaitCard();
+}
+
+function updateStudyActions(){
+  const s = study.data;
+  const active = !!(s && s.studyMode && s.active);
+  const busy = study.busy;
+  const list = selectedList();
+  $('#speakBtn').disabled = busy || !active || !(s && s.word);
+  $('#nextBtn').disabled = busy || !active;
+  $('#jumpBtn').disabled = busy || !active;
+  $('#activeSearchBtn').disabled = busy || !active;
+  $('#backToLists').disabled = busy || !active;
+  $('#waitSearchBtn').disabled = busy || !(s && s.ready) || !list;
+  $('#listSelect').disabled = busy || !list;
+}
+
 function renderStudy(s){
   if(!s) return;
   study.data = s;
+  syncListSelect(s);
   updateComposer();
+  const listsKey = (s.lists || []).map(x => [x.id, x.name, x.count]);
   const key = JSON.stringify([
-    s.studyMode, s.active, s.completed, s.revealed, s.index, s.count,
-    s.ready, s.listName, s.word, s.example, s.exampleZh
+    s.studyMode, s.active, s.completed, s.index, s.listId, s.count, s.ready,
+    s.word, s.example, s.exampleZh, listsKey
   ]);
   if(key !== study.uiKey){
+    const idxKey = [s.studyMode, s.active, s.listId, s.index].join('|');
+    if(idxKey !== study.activeIdxKey){
+      study.activeIdxKey = idxKey;
+      clearSearchResults('#activeSearchResults');
+    }
     study.uiKey = key;
     renderStudyBody(s);
   }
@@ -402,15 +541,123 @@ async function pollStudy(){
   setTimeout(pollStudy, 800);
 }
 
-async function studyRequest(path, errMsg){
+async function studyAction(path, payload, errMsg, onSuccess){
   if(study.busy) return;
   study.busy = true; updateStudyActions();
   try{
-    const r = await api(path, {});
+    const r = await api(path, payload || {});
     if(r && r.ok){
-      renderStudy(r);
+      if(onSuccess) onSuccess(r);
+      else renderStudy(r);
     }else{
       toast((r && r.error) || errMsg);
+    }
+  }catch(e){
+    toast('连不上机器人');
+  }finally{
+    study.busy = false; updateStudyActions();
+  }
+}
+
+function startStudyRequest(listId, startNumber){
+  studyAction('/api/study/start', {list:listId, start:startNumber}, '开始失败', r => {
+    clearSearchResults('#waitSearchResults');
+    clearSearchResults('#activeSearchResults');
+    $('#waitSearchInput').value = '';
+    $('#activeSearchInput').value = '';
+    renderStudy(r);
+  });
+}
+
+function jumpToNumber(number){
+  const s = study.data;
+  if(!s || !s.active){ toast('还没有开始背单词'); return; }
+  const count = Number(s.count) || 0;
+  if(!Number.isFinite(number) || number < 1 || number > count){
+    toast('请输入 1 到 ' + count + ' 之间的序号');
+    return;
+  }
+  studyAction('/api/study/jump', {number}, '跳转失败', r => {
+    clearSearchResults('#activeSearchResults');
+    $('#jumpNum').value = '';
+    renderStudy(r);
+  });
+}
+
+async function lookupWord(listId, word){
+  const url = '/api/study/lookup?list=' + encodeURIComponent(listId || '') +
+              '&word=' + encodeURIComponent(word);
+  const r = await fetch(url, {cache:'no-store'});
+  return r.json();
+}
+
+function renderSearchResults(selector, data, onPick){
+  const box = $(selector);
+  box.innerHTML = '';
+  const matches = data && Array.isArray(data.matches) ? data.matches : [];
+  if(!matches.length){
+    const empty = document.createElement('div');
+    empty.className = 'search-empty';
+    empty.textContent = '没有找到匹配的单词';
+    box.appendChild(empty);
+    box.hidden = false;
+    return;
+  }
+  matches.forEach(m => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'search-item';
+    const wordEl = document.createElement('span');
+    wordEl.className = 'si-word';
+    wordEl.textContent = m.word;
+    const numEl = document.createElement('span');
+    numEl.className = 'si-num';
+    numEl.textContent = '第 ' + m.number + ' 个';
+    b.appendChild(wordEl);
+    b.appendChild(numEl);
+    b.addEventListener('click', () => onPick(m));
+    box.appendChild(b);
+  });
+  box.hidden = false;
+}
+
+async function runLookup(scope){
+  if(study.busy) return;
+  const s = study.data;
+  let listId = null, inputEl = null, container = null;
+  if(scope === 'wait'){
+    const list = selectedList();
+    if(!list){ toast('没有可用词书'); return; }
+    listId = list.id;
+    inputEl = $('#waitSearchInput');
+    container = '#waitSearchResults';
+  }else{
+    if(!s || !s.active){ toast('还没有开始背单词'); return; }
+    listId = s.listId;
+    inputEl = $('#activeSearchInput');
+    container = '#activeSearchResults';
+  }
+  const word = inputEl.value.trim();
+  if(!word){ toast('请输入要查找的单词'); return; }
+
+  study.busy = true; updateStudyActions();
+  try{
+    const data = await lookupWord(listId, word);
+    if(!data || !data.ok){ toast('查找失败'); return; }
+    if(scope === 'wait'){
+      renderSearchResults(container, data, m => {
+        $('#startNum').value = String(m.number);
+        updateWaitCard();
+        const cur = study.data;
+        if(!cur || !cur.studyMode){
+          toast('已定位到第 ' + m.number + ' 个词；请先长按小眠进入背单词模式');
+          return;
+        }
+        if(!cur.ready){ toast('词库还没有上传'); return; }
+        startStudyRequest(listId, m.number);
+      });
+    }else{
+      renderSearchResults(container, data, m => jumpToNumber(m.number));
     }
   }catch(e){
     toast('连不上机器人');
@@ -422,13 +669,63 @@ async function studyRequest(path, errMsg){
 $('#startBtn').addEventListener('click', () => {
   const s = study.data;
   if(!s){ toast('正在读取状态，请稍等'); return; }
-  if(!s.ready){ toast('词库还没有上传'); return; }
+  const list = selectedList();
+  if(!s.ready || !list){ toast('词库还没有上传'); return; }
   if(!s.studyMode){ toast('请先长按小眠，屏幕出现「开始背单词啦~」后再开始'); return; }
-  studyRequest('/api/study/start', '开始失败');
+  let n = parseInt($('#startNum').value, 10);
+  if(!Number.isFinite(n) || n < 1) n = 1;
+  if(n > list.count) n = list.count;
+  $('#startNum').value = String(n);
+  startStudyRequest(list.id, n);
 });
 
 $('#nextBtn').addEventListener('click', () => {
-  studyRequest('/api/study/next', '切换失败');
+  studyAction('/api/study/next', {}, '切换失败', r => {
+    clearSearchResults('#activeSearchResults');
+    renderStudy(r);
+  });
+});
+
+$('#jumpBtn').addEventListener('click', () => {
+  const n = parseInt($('#jumpNum').value, 10);
+  if(!Number.isFinite(n)){ toast('请输入要跳转的序号'); return; }
+  jumpToNumber(n);
+});
+
+$('#backToLists').addEventListener('click', () => {
+  studyAction('/api/study/stop', {}, '操作失败', r => {
+    clearSearchResults('#activeSearchResults');
+    renderStudy(r);
+  });
+});
+
+$('#waitSearchBtn').addEventListener('click', () => runLookup('wait'));
+$('#activeSearchBtn').addEventListener('click', () => runLookup('active'));
+
+$('#waitSearchInput').addEventListener('keydown', e => {
+  if(e.key === 'Enter'){ e.preventDefault(); runLookup('wait'); }
+});
+$('#activeSearchInput').addEventListener('keydown', e => {
+  if(e.key === 'Enter'){ e.preventDefault(); runLookup('active'); }
+});
+$('#jumpNum').addEventListener('keydown', e => {
+  if(e.key === 'Enter'){ e.preventDefault(); $('#jumpBtn').click(); }
+});
+
+$('#listSelect').addEventListener('change', e => {
+  study.selectedListId = e.target.value;
+  clearSearchResults('#waitSearchResults');
+  updateWaitCard();
+  updateStudyActions();
+});
+
+$('#startNum').addEventListener('change', e => {
+  const list = selectedList();
+  if(!list){ e.target.value = '1'; return; }
+  let n = parseInt(e.target.value, 10);
+  if(!Number.isFinite(n) || n < 1) n = 1;
+  if(n > list.count) n = list.count;
+  e.target.value = String(n);
 });
 
 function speakCurrentWord(){

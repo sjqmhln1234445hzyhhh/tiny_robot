@@ -3,10 +3,10 @@
 //
 // 当前功能：
 //   - 插电常开，无开关机、无深度睡眠
-//   - 长按触摸约 1.2 秒切换「背单词模式」；短按显示中文释义，双击下一个词
+//   - 长按触摸约 1.2 秒切换「背单词模式」；学习时短按在英文单词页与中文释义页间切换，双击下一个词
 //   - AI 模式：待机显示「我是小眠，很高兴为你服务~」；回复文字自动滚动后回待机
-//   - 手机网页：聊天 / 学习（考研核心高频词 1500 词）/ 设置
-//   - 词库存放于 LittleFS /vocab，单词、音标、释义、例句和翻译离线可用
+//   - 手机网页：聊天 / 学习 / 设置；学习页可选词书、起始词序号、按单词查找/跳转、发音，例句常显
+//   - 离线词库：真题核心精简 3051 词 / 大纲完整 5532 词，丰富中文释义与真题例句
 //   - 联网后 NTP 自动对时；当前不依赖时间显示内容
 //
 // 详细接线、烧录、使用见 README.md
@@ -96,10 +96,18 @@ constexpr int STUDY_VISIBLE_LINES = 4;
 constexpr uint32_t STUDY_SCROLL_FIRST_MS = 1800;
 constexpr uint32_t STUDY_SCROLL_MS = 1300;
 
-String vocabName = "考研核心高频词";
-String vocabDataPath = "/vocab/core.tsv";
-String vocabIndexPath = "/vocab/core.idx";
-int vocabCount = 0;
+struct VocabList {
+  String id;
+  String name;
+  int count = 0;
+  String dataPath;
+  String indexPath;
+  String wordsPath;
+};
+
+std::vector<VocabList> vocabLists;
+int defaultListIndex = 0;
+int studyListIndex = 0;
 bool vocabReady = false;
 
 bool studyMode = false;
@@ -278,12 +286,16 @@ void clearStudyEntry() {
 
 void loadVocabMeta() {
   vocabReady = false;
+  vocabLists.clear();
+  defaultListIndex = 0;
+  studyListIndex = 0;
+
   if (!LittleFS.begin(true)) {
     Serial0.println("LittleFS mount failed");
     return;
   }
   Serial0.printf("LittleFS total=%u used=%u bytes\n",
-                (unsigned)LittleFS.totalBytes(), (unsigned)LittleFS.usedBytes());
+                 (unsigned)LittleFS.totalBytes(), (unsigned)LittleFS.usedBytes());
 
   File metaFile = LittleFS.open("/vocab/meta.json", "r");
   if (!metaFile) {
@@ -298,36 +310,82 @@ void loadVocabMeta() {
     return;
   }
 
-  vocabName = doc["name"] | "考研核心高频词";
-  vocabCount = doc["count"] | 0;
-  const char *dataName = doc["data"] | "core.tsv";
-  const char *indexName = doc["index"] | "core.idx";
-  vocabDataPath = String("/vocab/") + dataName;
-  vocabIndexPath = String("/vocab/") + indexName;
+  auto addList = [&](const String &id, const String &name, int count,
+                     const String &dataName, const String &indexName,
+                     const String &wordsName) {
+    VocabList list;
+    list.id = id;
+    list.name = name;
+    list.count = count;
+    list.dataPath = String("/vocab/") + dataName;
+    list.indexPath = String("/vocab/") + indexName;
+    list.wordsPath = wordsName.length() ? String("/vocab/") + wordsName : String();
+    if (list.id.length() == 0 || list.count <= 0 ||
+        !LittleFS.exists(list.dataPath) || !LittleFS.exists(list.indexPath)) {
+      Serial0.printf("Vocab list invalid: %s\n", list.id.c_str());
+      return;
+    }
+    File idxFile = LittleFS.open(list.indexPath, "r");
+    size_t needBytes = (size_t)(list.count + 1) * 4;
+    if (!idxFile || idxFile.size() < needBytes) {
+      Serial0.printf("Vocab index invalid: %s\n", list.id.c_str());
+      if (idxFile) idxFile.close();
+      return;
+    }
+    idxFile.close();
+    if (list.wordsPath.length() && !LittleFS.exists(list.wordsPath)) {
+      Serial0.printf("Vocab words file missing: %s\n", list.id.c_str());
+      list.wordsPath = "";
+    }
+    vocabLists.push_back(list);
+  };
 
-  if (vocabCount <= 0 || !LittleFS.exists(vocabDataPath) || !LittleFS.exists(vocabIndexPath)) {
-    Serial0.println("Vocab data/index missing");
-    vocabCount = 0;
+  if (doc["lists"].is<JsonArray>()) {
+    for (JsonObject item : doc["lists"].as<JsonArray>()) {
+      addList(String(item["id"] | ""), String(item["name"] | ""),
+              item["count"] | 0, String(item["data"] | "kaoyan.tsv"),
+              String(item["index"] | ""), String(item["words"] | ""));
+    }
+  } else if (doc["count"].is<int>()) {
+    // Backward compatible with a single-list meta.json.
+    addList(String("core"), String(doc["name"] | "考研词汇"),
+            doc["count"] | 0, String(doc["data"] | "core.tsv"),
+            String(doc["index"] | "core.idx"), String(""));
+  }
+
+  if (vocabLists.empty()) {
+    Serial0.println("Vocab data unavailable");
     return;
   }
 
-  File idxFile = LittleFS.open(vocabIndexPath, "r");
-  size_t needBytes = (size_t)(vocabCount + 1) * 4;
-  if (!idxFile || idxFile.size() < needBytes) {
-    Serial0.println("Vocab index invalid");
-    if (idxFile) idxFile.close();
-    vocabCount = 0;
-    return;
+  const char *defId = doc["default"] | "";
+  for (int i = 0; i < (int)vocabLists.size(); i++) {
+    if (vocabLists[i].id == defId) {
+      defaultListIndex = i;
+      break;
+    }
   }
-  idxFile.close();
+  studyListIndex = defaultListIndex;
   vocabReady = true;
-  Serial0.printf("Vocab ready: %s, %d words\n", vocabName.c_str(), vocabCount);
+  Serial0.printf("Vocab ready: %u lists\n", (unsigned)vocabLists.size());
+  for (const VocabList &list : vocabLists) {
+    Serial0.printf("  %s: %d words\n", list.id.c_str(), list.count);
+  }
 }
 
-bool loadVocabEntry(int index, VocabEntry &entry) {
-  if (!vocabReady || index < 0 || index >= vocabCount) return false;
+int findVocabListIndex(const String &id) {
+  for (int i = 0; i < (int)vocabLists.size(); i++) {
+    if (vocabLists[i].id == id) return i;
+  }
+  return -1;
+}
 
-  File idxFile = LittleFS.open(vocabIndexPath, "r");
+bool loadVocabEntry(int listIndex, int index, VocabEntry &entry) {
+  if (!vocabReady || listIndex < 0 || listIndex >= (int)vocabLists.size()) return false;
+  const VocabList &list = vocabLists[listIndex];
+  if (index < 0 || index >= list.count) return false;
+
+  File idxFile = LittleFS.open(list.indexPath, "r");
   if (!idxFile) return false;
   if (!idxFile.seek((uint32_t)index * 4)) {
     idxFile.close();
@@ -342,7 +400,7 @@ bool loadVocabEntry(int index, VocabEntry &entry) {
   uint32_t offset = (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
                     ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
 
-  File dataFile = LittleFS.open(vocabDataPath, "r");
+  File dataFile = LittleFS.open(list.dataPath, "r");
   if (!dataFile) return false;
   if (!dataFile.seek(offset)) {
     dataFile.close();
@@ -366,12 +424,43 @@ bool loadVocabEntry(int index, VocabEntry &entry) {
   return entry.word.length() && entry.ipa.length() && entry.meaning.length();
 }
 
+int findWordIndexByExact(int listIndex, const String &word) {
+  if (!vocabReady || listIndex < 0 || listIndex >= (int)vocabLists.size()) return -1;
+  const VocabList &list = vocabLists[listIndex];
+  if (!list.wordsPath.length()) return -1;
+  String q = word;
+  q.trim();
+  q.toLowerCase();
+  if (!q.length()) return -1;
+  File f = LittleFS.open(list.wordsPath, "r");
+  if (!f) return -1;
+  int idx = 0;
+  int exactCase = -1;
+  int exactLower = -1;
+  while (f.available()) {
+    String line = f.readStringUntil('\n');
+    line.trim();
+    if (!line.length()) continue;
+    if (line == word && exactCase < 0) exactCase = idx;
+    String low = line;
+    low.toLowerCase();
+    if (low == q && exactLower < 0) exactLower = idx;
+    idx++;
+  }
+  f.close();
+  return exactCase >= 0 ? exactCase : exactLower;
+}
+
 // ============================================================
 // 学习模式显示
 // ============================================================
 void drawStudyWord() {
   display.setFont(vocab_font_word14);
   int ww = (int)display.getUTF8Width(studyEntry.word.c_str());
+  if (ww > 124) {
+    display.setFont(vocab_font_word13);
+    ww = (int)display.getUTF8Width(studyEntry.word.c_str());
+  }
   int x = (128 - ww) / 2;
   if (x < 0) x = 0;
   display.drawUTF8(x, 28, studyEntry.word.c_str());
@@ -474,6 +563,7 @@ void resetStudySession() {
 
 void enterStudyMode() {
   studyMode = true;
+  studyListIndex = defaultListIndex;
   resetStudySession();
   replyActive = false;
   replyOffset = 0;
@@ -485,6 +575,7 @@ void enterStudyMode() {
 
 void exitStudyMode() {
   studyMode = false;
+  studyListIndex = defaultListIndex;
   resetStudySession();
   renderDisplay(true);
   Serial0.println("Study mode: OFF");
@@ -495,37 +586,57 @@ void toggleStudyMode() {
   else enterStudyMode();
 }
 
-bool startStudySession(String &error) {
+bool setStudyEntryAt(int listIndex, int index) {
+  VocabEntry entry;
+  if (!loadVocabEntry(listIndex, index, entry)) return false;
+  studyListIndex = listIndex;
+  studyIndex = index;
+  studyEntry = entry;
+  studyRevealed = false;
+  studyMeaningLines.clear();
+  studyMeaningOffset = 0;
+  studyNextScrollAt = 0;
+  renderDisplay(true);
+  return true;
+}
+
+bool startStudySession(int listIndex, int startNumber, String &error) {
   if (!studyMode) {
     error = "请先长按小眠进入背单词模式";
     return false;
   }
-  if (!vocabReady) {
+  if (!vocabReady || listIndex < 0 || listIndex >= (int)vocabLists.size()) {
     error = "词库还没上传";
     return false;
   }
+  const VocabList &list = vocabLists[listIndex];
+  if (startNumber < 1) startNumber = 1;
+  if (startNumber > list.count) startNumber = list.count;
   VocabEntry entry;
-  if (!loadVocabEntry(0, entry)) {
+  if (!loadVocabEntry(listIndex, startNumber - 1, entry)) {
     error = "读取词库失败";
     return false;
   }
   studyActive = true;
   studyCompleted = false;
-  studyRevealed = false;
-  studyIndex = 0;
+  studyListIndex = listIndex;
+  studyIndex = startNumber - 1;
   studyEntry = entry;
+  studyRevealed = false;
   studyMeaningLines.clear();
   studyMeaningOffset = 0;
   studyNextScrollAt = 0;
   renderDisplay(true);
-  Serial0.printf("Study start: %s\n", vocabName.c_str());
+  Serial0.printf("Study start: %s #%d %s\n", list.id.c_str(), startNumber,
+                 studyEntry.word.c_str());
   return true;
 }
 
 bool nextStudyWord() {
   if (!studyMode || !studyActive) return false;
+  if (!vocabReady || studyListIndex < 0 || studyListIndex >= (int)vocabLists.size()) return false;
   int nextIndex = studyIndex + 1;
-  if (nextIndex >= vocabCount) {
+  if (nextIndex >= vocabLists[studyListIndex].count) {
     studyActive = false;
     studyCompleted = true;
     studyRevealed = false;
@@ -535,20 +646,38 @@ bool nextStudyWord() {
     Serial0.println("Study round complete");
     return true;
   }
-  VocabEntry entry;
-  if (!loadVocabEntry(nextIndex, entry)) return false;
-  studyIndex = nextIndex;
-  studyEntry = entry;
+  return setStudyEntryAt(studyListIndex, nextIndex);
+}
+
+bool jumpStudyWord(int number) {
+  if (!studyMode || !studyActive) return false;
+  if (!vocabReady || studyListIndex < 0 || studyListIndex >= (int)vocabLists.size()) return false;
+  if (number < 1 || number > vocabLists[studyListIndex].count) return false;
+  return setStudyEntryAt(studyListIndex, number - 1);
+}
+
+bool stopStudySession() {
+  if (!studyMode || !studyActive) return false;
+  studyActive = false;
+  studyCompleted = false;
   studyRevealed = false;
-  studyMeaningLines.clear();
-  studyMeaningOffset = 0;
+  studyIndex = 0;
   studyNextScrollAt = 0;
+  clearStudyEntry();
   renderDisplay(true);
   return true;
 }
 
-bool revealStudyMeaning() {
-  if (!studyMode || !studyActive || studyRevealed) return false;
+bool toggleStudyMeaning() {
+  if (!studyMode || !studyActive) return false;
+  if (studyRevealed) {
+    studyRevealed = false;
+    studyMeaningLines.clear();
+    studyMeaningOffset = 0;
+    studyNextScrollAt = 0;
+    renderDisplay(true);
+    return true;
+  }
   display.setFont(u8g2_font_wqy12_t_gb2312);
   studyMeaningLines = wrapText(studyEntry.meaning, 116, 1000);
   if (studyMeaningLines.empty()) studyMeaningLines.push_back("...");
@@ -633,7 +762,7 @@ bool touchPressed() {
 
 void handleSingleTap() {
   Serial0.println("Touch: single tap");
-  if (studyMode) revealStudyMeaning();
+  if (studyMode) toggleStudyMeaning();
 }
 
 void handleDoubleTap() {
@@ -1196,17 +1325,37 @@ void fillStudyState(JsonDocument &d) {
   d["completed"] = studyCompleted;
   d["revealed"] = studyRevealed;
   d["ready"] = vocabReady;
-  d["listName"] = vocabName;
-  d["count"] = vocabCount;
+
+  JsonArray lists = d["lists"].to<JsonArray>();
+  for (const VocabList &list : vocabLists) {
+    JsonObject o = lists.add<JsonObject>();
+    o["id"] = list.id;
+    o["name"] = list.name;
+    o["count"] = list.count;
+  }
+
+  int listIdx = studyListIndex;
+  if (listIdx < 0 || listIdx >= (int)vocabLists.size()) {
+    listIdx = vocabLists.empty() ? -1 : defaultListIndex;
+  }
+  if (listIdx >= 0) {
+    const VocabList &list = vocabLists[listIdx];
+    d["listId"] = list.id;
+    d["listName"] = list.name;
+    d["count"] = list.count;
+  } else {
+    d["listId"] = "";
+    d["listName"] = "";
+    d["count"] = 0;
+  }
+
   if (studyActive) {
     d["index"] = studyIndex;
     d["number"] = studyIndex + 1;
-    // word 只用于手机系统语音朗读，网页不显示；例句只在短按显示释义后才下发
+    // word 只用于手机系统语音朗读，网页不显示；例句和翻译始终随当前词一起下发
     d["word"] = studyEntry.word;
-    if (studyRevealed) {
-      d["example"] = studyEntry.example;
-      d["exampleZh"] = studyEntry.exampleZh;
-    }
+    d["example"] = studyEntry.example;
+    d["exampleZh"] = studyEntry.exampleZh;
   } else {
     d["index"] = -1;
     d["number"] = 0;
@@ -1221,8 +1370,31 @@ void handleStudyState() {
 
 void handleStudyStart() {
   JsonDocument d;
+  JsonDocument req;
+  String body = server.arg("plain");
+  if (body.length() && deserializeJson(req, body)) {
+    d["ok"] = false;
+    d["error"] = "请求格式不对";
+    sendJson(d, 400);
+    return;
+  }
+
+  int listIdx = (studyListIndex >= 0 && studyListIndex < (int)vocabLists.size())
+                    ? studyListIndex : defaultListIndex;
+  if (req["list"].is<const char *>()) {
+    String listId = req["list"].as<String>();
+    int found = findVocabListIndex(listId);
+    if (found < 0) {
+      d["ok"] = false;
+      d["error"] = "没有这个词书";
+      sendJson(d, 404);
+      return;
+    }
+    listIdx = found;
+  }
+  int start = req["start"] | 1;
   String error;
-  if (!startStudySession(error)) {
+  if (!startStudySession(listIdx, start, error)) {
     d["ok"] = false;
     d["error"] = error;
     sendJson(d, 409);
@@ -1250,6 +1422,123 @@ void handleStudyNext() {
   sendJson(d);
 }
 
+void handleStudyJump() {
+  JsonDocument d;
+  JsonDocument req;
+  String body = server.arg("plain");
+  if (!body.length() || deserializeJson(req, body)) {
+    d["ok"] = false;
+    d["error"] = "请求格式不对";
+    sendJson(d, 400);
+    return;
+  }
+  if (!studyMode || !studyActive) {
+    d["ok"] = false;
+    d["error"] = "还没有开始背单词";
+    sendJson(d, 409);
+    return;
+  }
+  int number = req["number"] | 0;
+  int count = (studyListIndex >= 0 && studyListIndex < (int)vocabLists.size())
+                  ? vocabLists[studyListIndex].count : 0;
+  if (number < 1 || number > count) {
+    d["ok"] = false;
+    d["error"] = "序号超出范围";
+    sendJson(d, 400);
+    return;
+  }
+  if (!jumpStudyWord(number)) {
+    d["ok"] = false;
+    d["error"] = "读取词库失败";
+    sendJson(d, 500);
+    return;
+  }
+  fillStudyState(d);
+  sendJson(d);
+}
+
+void handleStudyStop() {
+  if (studyMode && studyActive) stopStudySession();
+  JsonDocument d;
+  fillStudyState(d);
+  sendJson(d);
+}
+
+void handleStudyLookup() {
+  JsonDocument d;
+  d["ok"] = true;
+  String word = server.arg("word");
+  word.trim();
+
+  int listIdx = studyListIndex;
+  if (server.hasArg("list")) {
+    int found = findVocabListIndex(server.arg("list"));
+    if (found >= 0) listIdx = found;
+  }
+  if (listIdx < 0 || listIdx >= (int)vocabLists.size()) {
+    listIdx = vocabLists.empty() ? -1 : defaultListIndex;
+  }
+  if (listIdx >= 0) {
+    d["listId"] = vocabLists[listIdx].id;
+    d["listName"] = vocabLists[listIdx].name;
+    d["count"] = vocabLists[listIdx].count;
+  } else {
+    d["listId"] = "";
+    d["listName"] = "";
+    d["count"] = 0;
+  }
+
+  JsonArray matches = d["matches"].to<JsonArray>();
+  if (word.length() && vocabReady && listIdx >= 0) {
+    const VocabList &list = vocabLists[listIdx];
+    if (list.wordsPath.length()) {
+      File f = LittleFS.open(list.wordsPath, "r");
+      if (f) {
+        String q = word;
+        q.toLowerCase();
+        int idx = 0;
+        int exactCaseIdx = -1, exactLowerIdx = -1;
+        String exactCaseWord, exactLowerWord;
+        std::vector<int> prefixNums;
+        std::vector<String> prefixWords;
+        while (f.available()) {
+          String line = f.readStringUntil('\n');
+          line.trim();
+          if (!line.length()) continue;
+          String low = line;
+          low.toLowerCase();
+          if (line == word && exactCaseIdx < 0) {
+            exactCaseIdx = idx;
+            exactCaseWord = line;
+          }
+          if (low == q && exactLowerIdx < 0) {
+            exactLowerIdx = idx;
+            exactLowerWord = line;
+          }
+          if (low != q && low.startsWith(q) && prefixNums.size() < 10) {
+            prefixNums.push_back(idx);
+            prefixWords.push_back(line);
+          }
+          idx++;
+        }
+        f.close();
+
+        auto addMatch = [&](int matchIdx, const String &matchWord) {
+          JsonObject m = matches.add<JsonObject>();
+          m["number"] = matchIdx + 1;
+          m["word"] = matchWord;
+        };
+        if (exactCaseIdx >= 0) addMatch(exactCaseIdx, exactCaseWord);
+        else if (exactLowerIdx >= 0) addMatch(exactLowerIdx, exactLowerWord);
+        for (size_t i = 0; i < prefixNums.size() && matches.size() < 10; i++) {
+          addMatch(prefixNums[i], prefixWords[i]);
+        }
+      }
+    }
+  }
+  sendJson(d);
+}
+
 void setupServer() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/generate_204", HTTP_GET, []() { server.send(204); });
@@ -1262,6 +1551,9 @@ void setupServer() {
   server.on("/api/study/state", HTTP_GET, handleStudyState);
   server.on("/api/study/start", HTTP_POST, handleStudyStart);
   server.on("/api/study/next", HTTP_POST, handleStudyNext);
+  server.on("/api/study/jump", HTTP_POST, handleStudyJump);
+  server.on("/api/study/stop", HTTP_POST, handleStudyStop);
+  server.on("/api/study/lookup", HTTP_GET, handleStudyLookup);
 
   server.onNotFound([]() {
     server.send(404, "text/plain; charset=utf-8", "not found");
