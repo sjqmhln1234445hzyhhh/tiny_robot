@@ -1,9 +1,13 @@
-// 小眠 · 纸壳小机器人（第一阶段）
+// 小眠 · 纸壳小机器人（当前阶段）
 // 硬件：ESP32-S3-DevKitC-1 N16R8（44 脚 Type-C）+ 0.96" SSD1306 OLED
 //
 // 当前功能：
-//   - OLED 表情脸：开机微笑 → 显示热点信息 → 待机
-//   - 手机连机器人热点，在网页里打字，调用 DeepSeek，回复显示在屏幕上
+//   - 插电常开，无开关机、无深度睡眠
+//   - 长按触摸约 1.2 秒切换「背单词模式」；短按显示中文释义，双击下一个词
+//   - AI 模式：待机显示「我是小眠，很高兴为你服务~」；回复文字自动滚动后回待机
+//   - 手机网页：聊天 / 学习（考研核心高频词 1500 词）/ 设置
+//   - 词库存放于 LittleFS /vocab，单词、音标、释义、例句和翻译离线可用
+//   - 联网后 NTP 自动对时；当前不依赖时间显示内容
 //
 // 详细接线、烧录、使用见 README.md
 
@@ -11,6 +15,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
+#include <LittleFS.h>
 #include <Wire.h>
 #include <U8g2lib.h>
 #include <HTTPClient.h>
@@ -18,23 +23,24 @@
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
 #include <esp_mac.h>
-#include <esp_sleep.h>
+#include <esp_system.h>
+#include <time.h>
 #include <vector>
-#include <math.h>
 
 #include "web_page.h"
+#include "vocab_fonts.h"
 
 // ============================================================
 // 引脚：只改这里就能换线
 // ============================================================
 constexpr int PIN_I2C_SDA = 8;  // OLED SDA
 constexpr int PIN_I2C_SCL = 9;  // OLED SCL
-constexpr int PIN_TOUCH = 4;    // TTP223 OUT，短按微笑/唤醒，长按睡觉
+constexpr int PIN_TOUCH = 4;    // TTP223 OUT：长按切换学习模式，短按/双击背单词操作
 
 constexpr bool TOUCH_ACTIVE_HIGH = true;  // TTP223 默认摸高松低
 constexpr uint32_t TOUCH_DEBOUNCE_MS = 25;
 constexpr uint32_t TOUCH_LONG_MS = 1200;
-constexpr uint32_t WINK_MS = 8000;
+constexpr uint32_t TOUCH_DOUBLE_MS = 340;
 
 // ============================================================
 // 基本对象
@@ -58,47 +64,67 @@ uint32_t reconnectAt = 0;
 bool mdnsStarted = false;
 
 // ============================================================
-// 表情 / 状态
+// 显示 / 状态
 // ============================================================
-enum FaceMode : uint8_t {
-  FACE_IDLE,
-  FACE_SMILE,
-  FACE_SLEEP,
-  FACE_WINK,
-  FACE_REPLY
-};
-
-FaceMode faceOverride = FACE_IDLE;
-uint32_t faceUntil = 0;
-bool overrideActive = false;
 bool thinking = false;
-String replyText;
 
-// 回复文字滚动显示
+// 回复文字滚动显示：offset 是当前顶行
 constexpr int REPLY_VISIBLE_LINES = 4;
 constexpr uint32_t REPLY_INITIAL_HOLD_MS = 2000;
 constexpr uint32_t REPLY_SCROLL_MS = 1500;
 constexpr uint32_t REPLY_END_HOLD_MS = 4500;
 constexpr uint32_t REPLY_MIN_MS = 15000;
 std::vector<String> replyLines;
-uint32_t replyStartedAt = 0;
+int replyOffset = 0;
+bool replyActive = false;
+uint32_t replyShowAt = 0;
+uint32_t replyNextStepAt = 0;
+uint32_t replyEndAt = 0;
 
 uint32_t lastRender = 0;
-uint32_t nextBlinkAt = 0;
-uint32_t blinkUntil = 0;
 
-// 待机摸头：短按做一个动态 wink
-uint32_t winkUntil = 0;
+// 背单词 / 学习模式（与 AI 聊天模式互斥）
+struct VocabEntry {
+  String word;
+  String ipa;
+  String meaning;
+  String example;
+  String exampleZh;
+};
 
-// 电源：长按开关机；powerOn 存在 NVS，插充电宝时会恢复上次状态
-bool powerOn = false;
-bool powerOffPending = false;
+constexpr int STUDY_VISIBLE_LINES = 4;
+constexpr uint32_t STUDY_SCROLL_FIRST_MS = 1800;
+constexpr uint32_t STUDY_SCROLL_MS = 1300;
 
-// 触摸：短按 wink，长按关机（关机状态下长按开机）
+String vocabName = "考研核心高频词";
+String vocabDataPath = "/vocab/core.tsv";
+String vocabIndexPath = "/vocab/core.idx";
+int vocabCount = 0;
+bool vocabReady = false;
+
+bool studyMode = false;
+bool studyActive = false;
+bool studyCompleted = false;
+bool studyRevealed = false;
+int studyIndex = 0;
+VocabEntry studyEntry;
+std::vector<String> studyMeaningLines;
+int studyMeaningOffset = 0;
+uint32_t studyNextScrollAt = 0;
+
+// 触摸：只负责学习模式长按切换、短按显示释义、双击下一词；电源常开
 bool touchDown = false;
 bool touchLongHandled = false;
+bool touchSecondTap = false;
+bool tapPending = false;
 uint32_t touchDownAt = 0;
 uint32_t touchChangedAt = 0;
+uint32_t tapPendingAt = 0;
+
+// 时间：联网后 NTP 对时；没有 RTC，断电后要重新同步
+bool timeConfigured = false;
+bool timeReady = false;
+uint32_t lastTimeConfigAt = 0;
 
 const char *SYSTEM_PROMPT =
     "你叫小眠，是一个没有性别的小机器人、渚叙的小桌宠。"
@@ -133,6 +159,26 @@ void rememberTurn(const String &user, const String &bot) {
 // ============================================================
 bool wifiConnected() {
   return WiFi.status() == WL_CONNECTED;
+}
+
+void updateTime() {
+  if (!wifiConnected()) return;
+
+  uint32_t now = millis();
+  // 首次启动或对时失败时，每 30 秒再试一次。NTP 是异步的，不阻塞。
+  if (!timeReady &&
+      (!timeConfigured ||
+       (uint32_t)(now - lastTimeConfigAt) >= 30000UL)) {
+    configTzTime("CST-8", "ntp.aliyun.com", "pool.ntp.org", "time.google.com");
+    timeConfigured = true;
+    lastTimeConfigAt = now;
+  }
+
+  struct tm tm;
+  if (getLocalTime(&tm, 0) && tm.tm_year + 1900 >= 2024) {
+    if (!timeReady) Serial0.println("NTP time synced");
+    timeReady = true;
+  }
 }
 
 int utf8Len(uint8_t c) {
@@ -221,7 +267,150 @@ std::vector<String> wrapText(const String &text, int maxW, int maxLines) {
   return lines;
 }
 
-void drawFaceReply() {
+// ============================================================
+// 词库（LittleFS /vocab）
+// ============================================================
+void clearStudyEntry() {
+  studyEntry = VocabEntry();
+  studyMeaningLines.clear();
+  studyMeaningOffset = 0;
+}
+
+void loadVocabMeta() {
+  vocabReady = false;
+  if (!LittleFS.begin(true)) {
+    Serial0.println("LittleFS mount failed");
+    return;
+  }
+  Serial0.printf("LittleFS total=%u used=%u bytes\n",
+                (unsigned)LittleFS.totalBytes(), (unsigned)LittleFS.usedBytes());
+
+  File metaFile = LittleFS.open("/vocab/meta.json", "r");
+  if (!metaFile) {
+    Serial0.println("Vocab meta missing (uploadfs needed)");
+    return;
+  }
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, metaFile);
+  metaFile.close();
+  if (err) {
+    Serial0.printf("Vocab meta parse failed: %s\n", err.c_str());
+    return;
+  }
+
+  vocabName = doc["name"] | "考研核心高频词";
+  vocabCount = doc["count"] | 0;
+  const char *dataName = doc["data"] | "core.tsv";
+  const char *indexName = doc["index"] | "core.idx";
+  vocabDataPath = String("/vocab/") + dataName;
+  vocabIndexPath = String("/vocab/") + indexName;
+
+  if (vocabCount <= 0 || !LittleFS.exists(vocabDataPath) || !LittleFS.exists(vocabIndexPath)) {
+    Serial0.println("Vocab data/index missing");
+    vocabCount = 0;
+    return;
+  }
+
+  File idxFile = LittleFS.open(vocabIndexPath, "r");
+  size_t needBytes = (size_t)(vocabCount + 1) * 4;
+  if (!idxFile || idxFile.size() < needBytes) {
+    Serial0.println("Vocab index invalid");
+    if (idxFile) idxFile.close();
+    vocabCount = 0;
+    return;
+  }
+  idxFile.close();
+  vocabReady = true;
+  Serial0.printf("Vocab ready: %s, %d words\n", vocabName.c_str(), vocabCount);
+}
+
+bool loadVocabEntry(int index, VocabEntry &entry) {
+  if (!vocabReady || index < 0 || index >= vocabCount) return false;
+
+  File idxFile = LittleFS.open(vocabIndexPath, "r");
+  if (!idxFile) return false;
+  if (!idxFile.seek((uint32_t)index * 4)) {
+    idxFile.close();
+    return false;
+  }
+  uint8_t b[4];
+  if (idxFile.read(b, 4) != 4) {
+    idxFile.close();
+    return false;
+  }
+  idxFile.close();
+  uint32_t offset = (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
+                    ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+
+  File dataFile = LittleFS.open(vocabDataPath, "r");
+  if (!dataFile) return false;
+  if (!dataFile.seek(offset)) {
+    dataFile.close();
+    return false;
+  }
+  String line = dataFile.readStringUntil('\n');
+  dataFile.close();
+
+  int t1 = line.indexOf('\t');
+  int t2 = (t1 >= 0) ? line.indexOf('\t', t1 + 1) : -1;
+  int t3 = (t2 >= 0) ? line.indexOf('\t', t2 + 1) : -1;
+  int t4 = (t3 >= 0) ? line.indexOf('\t', t3 + 1) : -1;
+  if (t1 < 0 || t2 < 0 || t3 < 0 || t4 < 0) return false;
+
+  entry.word = line.substring(0, t1);
+  entry.ipa = line.substring(t1 + 1, t2);
+  entry.meaning = line.substring(t2 + 1, t3);
+  entry.example = line.substring(t3 + 1, t4);
+  entry.exampleZh = line.substring(t4 + 1);
+  entry.exampleZh.trim();
+  return entry.word.length() && entry.ipa.length() && entry.meaning.length();
+}
+
+// ============================================================
+// 学习模式显示
+// ============================================================
+void drawStudyWord() {
+  display.setFont(vocab_font_word14);
+  int ww = (int)display.getUTF8Width(studyEntry.word.c_str());
+  int x = (128 - ww) / 2;
+  if (x < 0) x = 0;
+  display.drawUTF8(x, 28, studyEntry.word.c_str());
+
+  display.setFont(vocab_font_ipa11);
+  int wi = (int)display.getUTF8Width(studyEntry.ipa.c_str());
+  int xi = (128 - wi) / 2;
+  if (xi < 0) xi = 0;
+  display.drawUTF8(xi, 49, studyEntry.ipa.c_str());
+}
+
+void drawStudyMeaning() {
+  display.setFont(u8g2_font_wqy12_t_gb2312);
+  int total = (int)studyMeaningLines.size();
+  if (total == 0) {
+    drawCenter(37, studyEntry.meaning);
+    return;
+  }
+  int maxOffset = total > STUDY_VISIBLE_LINES ? total - STUDY_VISIBLE_LINES : 0;
+  int offset = studyMeaningOffset;
+  if (offset < 0) offset = 0;
+  if (offset > maxOffset) offset = maxOffset;
+
+  int top = total <= STUDY_VISIBLE_LINES
+                ? 16 + (STUDY_VISIBLE_LINES - total) * 7
+                : 16;
+  for (int i = 0; i < STUDY_VISIBLE_LINES; i++) {
+    int idx = offset + i;
+    if (idx >= total) break;
+    display.drawUTF8(6, top + i * 14, studyMeaningLines[idx].c_str());
+  }
+}
+
+void drawStudyWaiting() {
+  display.setFont(u8g2_font_wqy12_t_gb2312);
+  drawCenter(37, studyCompleted ? "这一轮背完啦~" : "开始背单词啦~");
+}
+
+void drawReplyText() {
   display.setFont(u8g2_font_wqy12_t_gb2312);
   int total = (int)replyLines.size();
   if (!total) {
@@ -230,12 +419,9 @@ void drawFaceReply() {
   }
 
   int maxOffset = total > REPLY_VISIBLE_LINES ? total - REPLY_VISIBLE_LINES : 0;
-  uint32_t elapsed = millis() - replyStartedAt;
-  int offset = 0;
-  if (elapsed > REPLY_INITIAL_HOLD_MS) {
-    offset = (int)((elapsed - REPLY_INITIAL_HOLD_MS) / REPLY_SCROLL_MS);
-    if (offset > maxOffset) offset = maxOffset;
-  }
+  int offset = replyOffset;
+  if (offset < 0) offset = 0;
+  if (offset > maxOffset) offset = maxOffset;
 
   int top = total <= REPLY_VISIBLE_LINES
                 ? 16 + (REPLY_VISIBLE_LINES - total) * 7
@@ -247,201 +433,265 @@ void drawFaceReply() {
   }
 }
 
-// ============================================================
-// 显示：表情
-// ============================================================
-void drawFaceSmile() {
-  // 眼睛不是完整椭圆：上下圆角、中间两条边是直的
-  // 两只眼拉开一点，不挤在中间
-  // 眨眼只眨一半：保留下半只眼，上半只眼用黑块盖掉
-  if ((int32_t)(millis() - blinkUntil) < 0) {
-    display.drawRBox(41, 15, 14, 24, 7);
-    display.drawRBox(73, 15, 14, 24, 7);
-    display.setDrawColor(0);
-    display.drawBox(41, 15, 14, 12);
-    display.drawBox(73, 15, 14, 12);
-    display.setDrawColor(1);
-  } else {
-    display.drawRBox(41, 15, 14, 24, 7);
-    display.drawRBox(73, 15, 14, 24, 7);
-  }
-
-  // 嘴的弧度压小：只留很浅的一条上扬弧
-  display.drawEllipse(64, 45, 6, 2, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
+void drawStandbyText() {
+  display.setFont(u8g2_font_wqy12_t_gb2312);
+  drawCenter(30, "我是小眠，");
+  drawCenter(44, "很高兴为你服务~");
 }
 
-void drawFaceSleep() {
-  // 恢复最开始的 sleep 表情：两条圆角横线眼 + 直线嘴 + 右上角 Z z
-  display.drawRBox(26, 31, 26, 4, 2);
-  display.drawRBox(76, 31, 26, 4, 2);
-  display.drawLine(58, 51, 70, 51);
-
-  display.setFont(u8g2_font_6x10_tf);
-  display.drawStr(88, 24, "z");
-  display.drawStr(99, 15, "Z");
-}
-
-void drawFaceIdle() {
-  // 待机一直是 sleep，只有开始对话才微笑
-  drawFaceSleep();
-}
-
-void drawFaceWink() {
-  // 基于微笑脸：左眼保留胶囊，右眼换成大小协调的“<”
-  // wink 期间左眼快速循环半眨：约 0.9 秒一次，每次 0.1 秒
-  uint32_t elapsed = millis() - (winkUntil - WINK_MS);
-  bool blink = (elapsed % 900UL) < 100UL;
-  display.drawRBox(41, 15, 14, 24, 7);
-  if (blink) {
-    display.setDrawColor(0);
-    display.drawBox(41, 15, 14, 12);
-    display.setDrawColor(1);
-  }
-
-  // 右眼“<”：高度约 22px，和左眼 24px 的胶囊对齐
-  display.drawLine(87, 16, 75, 27);
-  display.drawLine(86, 16, 74, 27);
-  display.drawLine(75, 27, 87, 38);
-  display.drawLine(74, 27, 86, 38);
-
-  // 和微笑一样的浅嘴
-  display.drawEllipse(64, 45, 6, 2, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
-}
-
-FaceMode activeFace() {
-  if (powerOffPending) return FACE_SLEEP;
-
-  // 短按 wink 优先，结束后回到对话/待机
-  if ((int32_t)(winkUntil - millis()) > 0) return FACE_WINK;
-
-  // 开始对话后微笑；回复文字优先
-  if (overrideActive) {
-    if ((int32_t)(faceUntil - millis()) > 0) return faceOverride;
-    overrideActive = false;
-  }
-
-  // 思考时不再单独做表情，就保持微笑
-  if (thinking) return FACE_SMILE;
-
-  return FACE_IDLE;
-}
-
-void renderFace(bool force = false) {
+// 学习模式显示词/释义；AI 模式显示回复文字或待机文字；屏幕常开。
+void renderDisplay(bool force = false) {
   uint32_t now = millis();
   if (!force && now - lastRender < 80) return;
   lastRender = now;
 
-  FaceMode f = activeFace();
   display.clearBuffer();
   display.setDrawColor(1);
-
-  switch (f) {
-    case FACE_SMILE:
-      drawFaceSmile();
-      break;
-    case FACE_SLEEP:
-      drawFaceSleep();
-      break;
-    case FACE_WINK:
-      drawFaceWink();
-      break;
-    case FACE_REPLY:
-      drawFaceReply();
-      break;
-    case FACE_IDLE:
-    default:
-      drawFaceIdle();
-      break;
+  if (studyMode) {
+    if (!studyActive) {
+      drawStudyWaiting();
+    } else if (studyRevealed) {
+      drawStudyMeaning();
+    } else {
+      drawStudyWord();
+    }
+  } else if (replyActive) {
+    drawReplyText();
+  } else {
+    drawStandbyText();
   }
-
   display.sendBuffer();
 }
 
-void setFace(FaceMode f, uint32_t ms) {
-  faceOverride = f;
-  faceUntil = millis() + ms;
-  overrideActive = true;
+void resetStudySession() {
+  studyActive = false;
+  studyCompleted = false;
+  studyRevealed = false;
+  studyIndex = 0;
+  studyNextScrollAt = 0;
+  clearStudyEntry();
+}
+
+void enterStudyMode() {
+  studyMode = true;
+  resetStudySession();
+  replyActive = false;
+  replyOffset = 0;
+  replyEndAt = 0;
+  replyLines.clear();
+  renderDisplay(true);
+  Serial0.println("Study mode: ON");
+}
+
+void exitStudyMode() {
+  studyMode = false;
+  resetStudySession();
+  renderDisplay(true);
+  Serial0.println("Study mode: OFF");
+}
+
+void toggleStudyMode() {
+  if (studyMode) exitStudyMode();
+  else enterStudyMode();
+}
+
+bool startStudySession(String &error) {
+  if (!studyMode) {
+    error = "请先长按小眠进入背单词模式";
+    return false;
+  }
+  if (!vocabReady) {
+    error = "词库还没上传";
+    return false;
+  }
+  VocabEntry entry;
+  if (!loadVocabEntry(0, entry)) {
+    error = "读取词库失败";
+    return false;
+  }
+  studyActive = true;
+  studyCompleted = false;
+  studyRevealed = false;
+  studyIndex = 0;
+  studyEntry = entry;
+  studyMeaningLines.clear();
+  studyMeaningOffset = 0;
+  studyNextScrollAt = 0;
+  renderDisplay(true);
+  Serial0.printf("Study start: %s\n", vocabName.c_str());
+  return true;
+}
+
+bool nextStudyWord() {
+  if (!studyMode || !studyActive) return false;
+  int nextIndex = studyIndex + 1;
+  if (nextIndex >= vocabCount) {
+    studyActive = false;
+    studyCompleted = true;
+    studyRevealed = false;
+    studyIndex = 0;
+    clearStudyEntry();
+    renderDisplay(true);
+    Serial0.println("Study round complete");
+    return true;
+  }
+  VocabEntry entry;
+  if (!loadVocabEntry(nextIndex, entry)) return false;
+  studyIndex = nextIndex;
+  studyEntry = entry;
+  studyRevealed = false;
+  studyMeaningLines.clear();
+  studyMeaningOffset = 0;
+  studyNextScrollAt = 0;
+  renderDisplay(true);
+  return true;
+}
+
+bool revealStudyMeaning() {
+  if (!studyMode || !studyActive || studyRevealed) return false;
+  display.setFont(u8g2_font_wqy12_t_gb2312);
+  studyMeaningLines = wrapText(studyEntry.meaning, 116, 1000);
+  if (studyMeaningLines.empty()) studyMeaningLines.push_back("...");
+  studyRevealed = true;
+  studyMeaningOffset = 0;
+  studyNextScrollAt = millis() + STUDY_SCROLL_FIRST_MS;
+  renderDisplay(true);
+  return true;
+}
+
+void updateStudyScroll() {
+  if (!studyMode || !studyActive || !studyRevealed) return;
+  int maxOffset = (int)studyMeaningLines.size() - STUDY_VISIBLE_LINES;
+  if (maxOffset <= 0 || studyMeaningOffset >= maxOffset) return;
+  uint32_t now = millis();
+  if ((int32_t)(now - studyNextScrollAt) >= 0) {
+    studyMeaningOffset++;
+    studyNextScrollAt = now + STUDY_SCROLL_MS;
+    renderDisplay(true);
+  }
+}
+
+int replyMaxOffset() {
+  int total = (int)replyLines.size();
+  return total > REPLY_VISIBLE_LINES ? total - REPLY_VISIBLE_LINES : 0;
+}
+
+void startReplyEndHold() {
+  uint32_t now = millis();
+  uint32_t until = now + REPLY_END_HOLD_MS;
+  uint32_t minimum = replyShowAt + REPLY_MIN_MS;
+  replyEndAt = ((int32_t)(until - minimum) < 0) ? minimum : until;
+}
+
+void hideReply() {
+  if (!replyActive) return;
+  replyActive = false;
+  replyOffset = 0;
+  replyEndAt = 0;
+  renderDisplay(true);
 }
 
 void showReply(const String &text) {
-  replyText = text;
   display.setFont(u8g2_font_wqy12_t_gb2312);
   replyLines = wrapText(text, 116, 1000);
   if (replyLines.empty()) replyLines.push_back("...");
 
-  int steps = (int)replyLines.size() - REPLY_VISIBLE_LINES;
-  if (steps < 0) steps = 0;
-  uint32_t duration = REPLY_INITIAL_HOLD_MS +
-                      (uint32_t)steps * REPLY_SCROLL_MS +
-                      REPLY_END_HOLD_MS;
-  if (duration < REPLY_MIN_MS) duration = REPLY_MIN_MS;
+  uint32_t now = millis();
+  replyActive = true;
+  replyOffset = 0;
+  replyShowAt = now;
+  replyNextStepAt = now + REPLY_INITIAL_HOLD_MS;
+  replyEndAt = 0;
 
-  replyStartedAt = millis();
-  setFace(FACE_REPLY, duration);
+  if (replyMaxOffset() == 0) startReplyEndHold();
+  renderDisplay(true);
+}
+
+void updateReplyScroll() {
+  if (!replyActive) return;
+  uint32_t now = millis();
+
+  int maxOffset = replyMaxOffset();
+  if (replyOffset < maxOffset) {
+    if ((int32_t)(now - replyNextStepAt) >= 0) {
+      replyOffset++;
+      if (replyOffset >= maxOffset) {
+        startReplyEndHold();
+      } else {
+        replyNextStepAt = now + REPLY_SCROLL_MS;
+      }
+    }
+  } else {
+    if (replyEndAt == 0) startReplyEndHold();
+    if ((int32_t)(now - replyEndAt) >= 0) hideReply();
+  }
 }
 
 bool touchPressed() {
   return digitalRead(PIN_TOUCH) == (TOUCH_ACTIVE_HIGH ? HIGH : LOW);
 }
 
-bool waitTouchHeld(uint32_t ms) {
-  uint32_t start = millis();
-  while ((uint32_t)(millis() - start) < ms) {
-    if (!touchPressed()) return false;
-    delay(10);
-  }
-  return true;
+void handleSingleTap() {
+  Serial0.println("Touch: single tap");
+  if (studyMode) revealStudyMeaning();
 }
 
-void sleepNow(bool displayReady) {
-  if (displayReady) {
-    display.clearBuffer();
-    display.sendBuffer();
-    display.setPowerSave(1);
-    delay(30);
-  }
-
-  // TTP223 摸高：关机后长按触摸，EXT1 把 ESP32 唤醒
-  esp_sleep_enable_ext1_wakeup(1ULL << PIN_TOUCH, ESP_EXT1_WAKEUP_ANY_HIGH);
-  esp_deep_sleep_start();
+void handleDoubleTap() {
+  Serial0.println("Touch: double tap");
+  if (studyMode) nextStudyWord();
 }
 
-void powerOff() {
-  powerOn = false;
-  prefs.putBool("power", false);
-  sleepNow(true);
+void handleLongPress() {
+  Serial0.println("Touch: long press");
+  toggleStudyMode();
 }
 
 void updateTouch() {
-  bool pressed = touchPressed();
   uint32_t now = millis();
 
-  if (pressed != touchDown) {
-    if (now - touchChangedAt < TOUCH_DEBOUNCE_MS) return;
-    touchChangedAt = now;
-    touchDown = pressed;
+  // 第一下松开后超过双击窗口仍未再按：算单击
+  if (tapPending && !touchDown && (uint32_t)(now - tapPendingAt) >= TOUCH_DOUBLE_MS) {
+    tapPending = false;
+    handleSingleTap();
+  }
 
-    if (touchDown) {
-      touchDownAt = now;
-      touchLongHandled = false;
-    } else {
-      if (powerOffPending) {
-        powerOffPending = false;
-        powerOff();  // 松手后再睡，避免触摸还按着就立刻被 EXT1 唤醒
-      } else if (!touchLongHandled && now - touchDownAt < TOUCH_LONG_MS) {
-        // 短按：动态 wink，持续 8 秒，左眼快速眨眼
-        winkUntil = now + WINK_MS;
-        renderFace(true);
+  bool pressed = touchPressed();
+  if (pressed != touchDown) {
+    if ((uint32_t)(now - touchChangedAt) >= TOUCH_DEBOUNCE_MS) {
+      touchChangedAt = now;
+      touchDown = pressed;
+
+      if (touchDown) {
+        touchDownAt = now;
+        touchLongHandled = false;
+        if (tapPending) {
+          // 第二下开始：取消待判定的单击，等松手后执行双击
+          tapPending = false;
+          touchSecondTap = true;
+        } else {
+          touchSecondTap = false;
+        }
+      } else {
+        if (touchLongHandled) {
+          touchLongHandled = false;
+          touchSecondTap = false;
+        } else if (touchSecondTap) {
+          touchSecondTap = false;
+          handleDoubleTap();
+        } else {
+          touchSecondTap = false;
+          tapPending = true;
+          tapPendingAt = now;
+        }
       }
     }
   }
 
-  if (touchDown && !touchLongHandled && now - touchDownAt >= TOUCH_LONG_MS) {
-    // 长按：先显示 sleep，松手后真正关机
+  if (touchDown && !touchLongHandled && (uint32_t)(now - touchDownAt) >= TOUCH_LONG_MS) {
     touchLongHandled = true;
-    powerOffPending = true;
-    setFace(FACE_SLEEP, 60000);
-    renderFace(true);
+    touchSecondTap = false;
+    tapPending = false;
+    handleLongPress();
   }
 }
 
@@ -722,7 +972,6 @@ void loadPrefs() {
   if (modelName != "deepseek-flash" && modelName != "deepseek-v4-pro") {
     modelName = "deepseek-flash";
   }
-  powerOn = prefs.getBool("power", false);
 }
 
 void savePrefs() {
@@ -730,7 +979,6 @@ void savePrefs() {
   prefs.putString("pass", wifiPass);
   prefs.putString("key", apiKey);
   prefs.putString("model", modelName);
-  prefs.putBool("power", powerOn);
 }
 
 void startMDNS() {
@@ -738,7 +986,7 @@ void startMDNS() {
   if (MDNS.begin("xiaomian")) {
     MDNS.addService("http", "tcp", 80);
     mdnsStarted = true;
-    Serial.println("mDNS: http://xiaomian.local");
+    Serial0.println("mDNS: http://xiaomian.local");
   }
 }
 
@@ -749,7 +997,7 @@ void setupWiFi() {
   WiFi.setSleep(false);
   WiFi.setHostname("xiaomian");
 
-  Serial.printf("STA MAC: %s\n", WiFi.macAddress().c_str());
+  Serial0.printf("STA MAC: %s\n", WiFi.macAddress().c_str());
 
   uint8_t mac[6];
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -758,11 +1006,11 @@ void setupWiFi() {
   apSsid = String("XiaoMian-") + suffix;
 
   if (!WiFi.softAP(apSsid.c_str(), AP_PASS)) {
-    Serial.println("AP 启动失败");
+    Serial0.println("AP 启动失败");
   }
 
-  Serial.printf("AP: %s  password: %s\n", apSsid.c_str(), AP_PASS);
-  Serial.printf("AP IP: %s\n", WiFi.softAPIP().toString().c_str());
+  Serial0.printf("AP: %s  password: %s\n", apSsid.c_str(), AP_PASS);
+  Serial0.printf("AP IP: %s\n", WiFi.softAPIP().toString().c_str());
 
   if (wifiSsid.length()) {
     WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
@@ -780,7 +1028,7 @@ void applyReconnect() {
     WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
     staConnecting = true;
     staStart = millis();
-    Serial.printf("Connecting to %s ...\n", wifiSsid.c_str());
+    Serial0.printf("Connecting to %s ...\n", wifiSsid.c_str());
   } else {
     staConnecting = false;
   }
@@ -794,11 +1042,11 @@ void updateWiFi() {
   if (staConnecting) {
     if (wifiConnected()) {
       staConnecting = false;
-      Serial.printf("Wi-Fi connected: %s\n", WiFi.localIP().toString().c_str());
+      Serial0.printf("Wi-Fi connected: %s\n", WiFi.localIP().toString().c_str());
       startMDNS();
     } else if (millis() - staStart > 20000UL) {
       staConnecting = false;
-      Serial.println("Wi-Fi connect timeout");
+      Serial0.println("Wi-Fi connect timeout");
     }
   }
 
@@ -811,10 +1059,12 @@ void updateWiFi() {
 void sendJson(JsonDocument &doc, int code = 200) {
   String out;
   serializeJson(doc, out);
+  server.sendHeader("Cache-Control", "no-store");
   server.send(code, "application/json; charset=utf-8", out);
 }
 
 void handleRoot() {
+  server.sendHeader("Cache-Control", "no-store");
   server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
 }
 
@@ -832,6 +1082,13 @@ void handleStatus() {
 }
 
 void handleChat() {
+  if (studyMode) {
+    JsonDocument d;
+    d["ok"] = false;
+    d["error"] = "正在背单词，先长按小眠退出";
+    sendJson(d, 409);
+    return;
+  }
   if (thinking) {
     JsonDocument d;
     d["ok"] = false;
@@ -861,40 +1118,9 @@ void handleChat() {
   }
   text = truncateUTF8(text, 210);
 
-  // 本地表情关键词：直接做表情，不调用 AI，也不在网页上回字
-  String lower = text;
-  lower.toLowerCase();
-  bool wantsSmile = text.indexOf("微笑") >= 0 ||
-                    text.indexOf("笑一个") >= 0 ||
-                    text.indexOf("笑一下") >= 0 ||
-                    text.indexOf("给我笑") >= 0 ||
-                    text.indexOf("开心一点") >= 0 ||
-                    text.indexOf("开心点") >= 0 ||
-                    text == "开心" ||
-                    text == "笑" ||
-                    lower.indexOf("smile") >= 0;
-  bool wantsSleep = text.indexOf("睡觉") >= 0 ||
-                    text.indexOf("睡吧") >= 0 ||
-                    text.indexOf("晚安") >= 0 ||
-                    text.indexOf("困了") >= 0 ||
-                    text == "睡" ||
-                    lower.indexOf("sleep") >= 0;
-
-  if (wantsSmile || wantsSleep) {
-    thinking = false;
-    setFace(wantsSleep ? FACE_SLEEP : FACE_SMILE, 6000);
-    renderFace(true);
-
-    JsonDocument d;
-    d["ok"] = true;
-    d["expression"] = wantsSleep ? "sleep" : "smile";
-    sendJson(d);
-    return;
-  }
-
-  overrideActive = false;  // 开始新对话，先把上一条回复文字收掉
+  // 开始新对话：收掉旧回复，等待时显示待机文字。
+  hideReply();
   thinking = true;
-  renderFace(true);
 
   AiResult r = askDeepSeek(text);
 
@@ -905,7 +1131,6 @@ void handleChat() {
   } else {
     showReply(String("呜…") + r.text);
   }
-  renderFace(true);
 
   JsonDocument d;
   d["ok"] = r.ok;
@@ -964,6 +1189,67 @@ void handleConfigPost() {
   sendJson(d);
 }
 
+void fillStudyState(JsonDocument &d) {
+  d["ok"] = true;
+  d["studyMode"] = studyMode;
+  d["active"] = studyActive;
+  d["completed"] = studyCompleted;
+  d["revealed"] = studyRevealed;
+  d["ready"] = vocabReady;
+  d["listName"] = vocabName;
+  d["count"] = vocabCount;
+  if (studyActive) {
+    d["index"] = studyIndex;
+    d["number"] = studyIndex + 1;
+    // word 只用于手机系统语音朗读，网页不显示；例句只在短按显示释义后才下发
+    d["word"] = studyEntry.word;
+    if (studyRevealed) {
+      d["example"] = studyEntry.example;
+      d["exampleZh"] = studyEntry.exampleZh;
+    }
+  } else {
+    d["index"] = -1;
+    d["number"] = 0;
+  }
+}
+
+void handleStudyState() {
+  JsonDocument d;
+  fillStudyState(d);
+  sendJson(d);
+}
+
+void handleStudyStart() {
+  JsonDocument d;
+  String error;
+  if (!startStudySession(error)) {
+    d["ok"] = false;
+    d["error"] = error;
+    sendJson(d, 409);
+    return;
+  }
+  fillStudyState(d);
+  sendJson(d);
+}
+
+void handleStudyNext() {
+  JsonDocument d;
+  if (!studyMode || !studyActive) {
+    d["ok"] = false;
+    d["error"] = "还没有开始背单词";
+    sendJson(d, 409);
+    return;
+  }
+  if (!nextStudyWord()) {
+    d["ok"] = false;
+    d["error"] = "读取词库失败";
+    sendJson(d, 500);
+    return;
+  }
+  fillStudyState(d);
+  sendJson(d);
+}
+
 void setupServer() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/generate_204", HTTP_GET, []() { server.send(204); });
@@ -973,13 +1259,16 @@ void setupServer() {
   server.on("/api/chat", HTTP_POST, handleChat);
   server.on("/api/config", HTTP_GET, handleConfigGet);
   server.on("/api/config", HTTP_POST, handleConfigPost);
+  server.on("/api/study/state", HTTP_GET, handleStudyState);
+  server.on("/api/study/start", HTTP_POST, handleStudyStart);
+  server.on("/api/study/next", HTTP_POST, handleStudyNext);
 
   server.onNotFound([]() {
     server.send(404, "text/plain; charset=utf-8", "not found");
   });
 
   server.begin();
-  Serial.println("HTTP server started on port 80");
+  Serial0.println("HTTP server started on port 80");
 }
 
 // ============================================================
@@ -995,7 +1284,7 @@ uint8_t detectOledAddress() {
 }
 
 void setup() {
-  Serial.begin(115200);
+  Serial0.begin(115200);
   delay(100);
 
   disableLoopWDT();
@@ -1003,9 +1292,9 @@ void setup() {
   pinMode(PIN_TOUCH, INPUT);
   loadPrefs();
 
-  Serial.println();
-  Serial.println("XiaoMian booting...");
-  Serial.printf("PSRAM free: %u bytes\n", ESP.getFreePsram());
+  Serial0.println();
+  Serial0.println("XiaoMian booting...");
+  Serial0.printf("PSRAM free: %u bytes\n", ESP.getFreePsram());
 
   Wire.setPins(PIN_I2C_SDA, PIN_I2C_SCL);
   Wire.begin();
@@ -1014,54 +1303,41 @@ void setup() {
   uint8_t oledAddr = detectOledAddress();
   display.setI2CAddress(oledAddr << 1);
   bool oledOk = display.begin();
-
-  // 先把屏幕清空并关掉，避免关机状态下还残留上一帧
-  display.clearBuffer();
-  display.sendBuffer();
-  display.setPowerSave(1);
-  Serial.printf("OLED addr=0x%02X begin=%s\n", oledAddr, oledOk ? "ok" : "failed");
-
-  // 上电默认关机；只有 NVS 里上次是开机状态才直接启动。
-  // 从触摸唤醒时，必须继续按住约 1.2 秒才算长按开机。
-  bool wokeFromTouch = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1;
-  if (wokeFromTouch) {
-    if (!waitTouchHeld(TOUCH_LONG_MS)) sleepNow(true);
-    powerOn = true;
-    prefs.putBool("power", true);
-  } else if (!powerOn) {
-    sleepNow(true);
-  }
-
+  Serial0.printf("OLED addr=0x%02X begin=%s\n", oledAddr, oledOk ? "ok" : "failed");
   display.setPowerSave(0);
+
+  // 插电常开：不再读取 NVS 电源状态，也不进入深度睡眠
+  loadVocabMeta();
   setupWiFi();
   setupServer();
 
-  overrideActive = false;
-  winkUntil = 0;
-  nextBlinkAt = millis() + 3200;
+  replyActive = false;
+  replyOffset = 0;
+  replyEndAt = 0;
+  studyMode = false;
+  resetStudySession();
 
-  // 开机长按的这一次按住不要马上又被当成“长按关机”
+  // 上电时如果手正按着触摸，忽略这一次按住，等松手后重新识别
   touchDown = touchPressed();
   touchLongHandled = touchDown;
+  touchSecondTap = false;
+  tapPending = false;
   touchDownAt = millis();
   touchChangedAt = millis();
 
-  renderFace(true);  // 开机默认 sleep 脸
+  renderDisplay(true);  // 开机默认显示待机文字
 
-  Serial.printf("Free heap: %u  PSRAM free: %u\n", ESP.getFreeHeap(), ESP.getFreePsram());
+  Serial0.printf("Free heap: %u  PSRAM free: %u\n", ESP.getFreeHeap(), ESP.getFreePsram());
 }
 
 void loop() {
   server.handleClient();
   updateWiFi();
+  updateTime();
   updateTouch();
+  updateReplyScroll();
+  updateStudyScroll();
 
-  uint32_t now = millis();
-  if ((int32_t)(now - nextBlinkAt) >= 0) {
-    blinkUntil = now + 140;  // 眨一半，保持 1~2 帧
-    nextBlinkAt = now + 3200 + (now % 1800);
-  }
-
-  renderFace();
+  renderDisplay();
   delay(1);
 }

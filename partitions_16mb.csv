@@ -1,0 +1,13 @@
+# XiaoMian custom 16MB flash partition table (ASCII only for SCons).
+# Keep NVS offset/size unchanged so Wi-Fi / API key / model settings survive upgrades.
+# nvs       0x009000 - 0x00DFFF   20 KB
+# otadata   0x00E000 - 0x00FFFF    8 KB
+# app0      0x010000 - 0x40FFFF    4 MB (OTA slot 0)
+# app1      0x410000 - 0x80FFFF    4 MB (OTA slot 1)
+# spiffs    0x810000 - 0xFFFFFF   ~7.94 MB LittleFS data partition (label "spiffs")
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x5000,
+otadata,    data, ota,     0xe000,   0x2000,
+app0,       app,  ota_0,   0x10000,  0x400000,
+app1,       app,  ota_1,   0x410000, 0x400000,
+spiffs,     data, spiffs,  0x810000, 0x7F0000,
